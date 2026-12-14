@@ -6,9 +6,9 @@
 ## 1. 文档状态
 
 - 状态：Active
-- 规划版本：1.4
-- 最后更新：2026-11-18
-- 当前阶段：教程第 1-4 节设计阶段，规划主机配置本地持久化
+- 规划版本：1.6
+- 最后更新：2026-12-14
+- 当前阶段：教程第 1-4 节，构建 Host 聚合、应用用例与持久化边界
 - 技术基线：Java 21、Maven 3.9+、Spring Boot 4.1.x
 - Maven 坐标：`com.lavyoung.ai:linkssh`
 - 基础包名：`com.lavyoung.ai.linkssh`
@@ -118,6 +118,41 @@ bootstrap → 所有需要装配的模块
 11. 业务模块不得感知桌面本地或远程服务部署模式。
 12. 桌面端和 Tauri 不得绕过应用用例直接访问 SQLite 或凭据存储。
 
+### 7.1 模块内部目录约定
+
+业务模块使用模块根包作为 Spring Modulith 的公开 API 面，内部实现统一放入
+`internal`，目录含义如下：
+
+```text
+com.lavyoung.ai.linkssh.<context>
+├─ public commands, queries, results, use cases, value types and events
+└─ internal
+   ├─ domain
+   ├─ application
+   │  └─ port
+   │     └─ outbound
+   └─ infrastructure
+      └─ <technology>
+```
+
+- 模块根包只放其他模块或入站适配器需要使用的稳定契约。优先使用围绕同一聚合
+  的内聚应用门面收拢 Command、Result 和操作，禁止为每个 CRUD 方法机械创建
+  独立公开接口；根包不放 Service 实现、Repository 实现、数据库记录或框架配置。
+- `internal.domain` 只放聚合、实体、值对象和领域服务，不按数据库习惯创建
+  `entity`、`po` 或 `model` 大杂烩。
+- `internal.application` 放应用用例实现。同一聚合、同一事务与依赖边界下的相关
+  操作优先由一个内聚应用服务实现；只有依赖、事务、安全策略或生命周期明显不同时
+  才拆分。用例数量尚少时保持扁平，不提前创建 `command`、`query`、`service`
+  多层目录。
+- `internal.application.port.outbound` 只放数据库、凭据存储、网络客户端等真实
+  外部边界的端口。
+- `internal.infrastructure.<technology>` 放端口适配器及其私有数据库映射类型，
+  例如 `internal.infrastructure.persistence.sqlite`。
+- 测试包镜像生产代码的职责位置。每个进入功能开发的模块必须提供模块 README，
+  说明职责、公开 API、内部目录、依赖方向和禁止事项。
+- 当前不创建额外 `api` 子包。若公开契约显著增长，需要先评估 Spring Modulith
+  Named Interface 和迁移成本，再通过规划或 ADR 调整，禁止各模块自行分裂结构。
+
 ## 8. 安全基线
 
 必须满足：
@@ -140,7 +175,7 @@ bootstrap → 所有需要装配的模块
 
 - 包名和类名使用统一业务语言。
 - 避免 `common`、`manager`、`helper`、`utils` 大杂烩。
-- 一个应用服务对应一个明确用例。
+- 应用服务围绕聚合与一致事务边界组织相关用例，不按 CRUD 方法机械拆分类。
 - 领域事件使用过去式命名。
 - 端口只建立在真实外部边界上。
 - 不为简单 CRUD 强行创建复杂聚合。
@@ -279,13 +314,14 @@ SFTP、终端和 AI 对话仍使用静态演示数据，不接入真实后端能
 
 ### P1.2：主机配置本地持久化
 
-状态：设计中
+状态：进行中
 
 - [x] 梳理教程第 1-4 节并识别凭据、运行状态和主机信任边界
 - [x] 确定桌面本地模式使用 SQLite 保存非敏感持久化数据
 - [x] 确定关系库只保存 `CredentialReference`，不保存密码或私钥正文
-- [ ] 定义 Host 聚合、应用用例和 Repository Port
-- [ ] 设计 SQLite 表结构和版本化迁移
+- [x] 定义 Host 聚合、值对象和 Repository Port
+- [x] 完成主机创建、查询、修改和列表应用用例及测试
+- [x] 设计 SQLite 表结构和版本化迁移
 - [ ] 实现 SQLite Repository Adapter
 - [ ] 定义 Credential Store Port 和本地操作系统密钥链 Adapter
 - [ ] 覆盖 Repository 迁移、约束、并发和失败恢复集成测试
@@ -293,6 +329,10 @@ SFTP、终端和 AI 对话仍使用静态演示数据，不接入真实后端能
 SQLite 文件只允许 Java 后端访问，保存在操作系统应用数据目录。运行中的 SSH
 Session 状态属于 Execution，不写入主机配置表；严格主机密钥校验不能设计为
 可关闭选项；连接后自动执行命令不属于普通主机配置。
+
+所有业务模块共享同一个 Flyway Schema History。放入 `db/migration` 的版本化
+迁移必须使用全库唯一且单调递增的版本号，禁止每个模块分别从 `V1` 开始，也禁止
+修改已经发布或在持久数据库执行过的迁移脚本；结构变化通过新增迁移表达。
 
 ### P2：远程执行
 
@@ -342,8 +382,8 @@ Session 状态属于 Execution，不写入主机配置表；严格主机密钥�
 
 ## 11. 当前迭代
 
-教程第 1-3 节已经完成。当前进入第 1-4 节设计阶段，先建立 Host 聚合、持久化
-端口和 SQLite 适配器边界，再实现数据库表与 Repository。原教程中把密码、私钥、
+教程第 1-3 节已经完成。当前进入第 1-4 节实现阶段，Host 聚合、持久化端口和
+SQLite 首版迁移已经完成，下一步实现 SQLite Repository Adapter。原教程中把密码、私钥、
 瞬时连接状态、可关闭的主机密钥校验和启动命令放入连接配置表的做法不进入
 LinkSSH。
 
@@ -386,6 +426,8 @@ SQLite 和操作系统密钥链，远程模式连接独立 LinkSSH Server。首�
 
 | 日期 | 版本 | 变更 |
 |---|---|---|
+| 2026-12-14 | 1.6 | 完成 Host SQLite 首版表结构、Flyway 迁移与约束集成测试，固化迁移版本全库唯一规则 |
+| 2026-12-14 | 1.5 | 固化业务模块目录与内聚应用门面约定，补充 Host 模块导航，并完成主机管理内存用例 |
 | 2026-11-18 | 1.4 | 接受 ADR-0005，确立自包含桌面与远程服务双部署拓扑，并以 SQLite 规划本地主机配置持久化 |
 | 2026-11-18 | 1.3 | 完成教程第 1-3 节，交付安全 SSH 会话适配器、并发与资源释放验证及真实服务器冒烟说明 |
 | 2026-11-18 | 1.2 | 接受 ADR-0004，将代码智能体划入未来独立 LinkCode 仓库，LinkSSH 保持 SSH 与运维边界 |
