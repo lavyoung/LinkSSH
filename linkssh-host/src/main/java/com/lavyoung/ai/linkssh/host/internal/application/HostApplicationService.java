@@ -5,6 +5,8 @@ import com.lavyoung.ai.linkssh.host.HostManagement;
 import com.lavyoung.ai.linkssh.host.SshConnectionTarget;
 import com.lavyoung.ai.linkssh.host.internal.application.port.outbound.HostRepository;
 import com.lavyoung.ai.linkssh.host.internal.domain.Host;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Objects;
@@ -20,7 +22,9 @@ import java.util.Optional;
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
  * @since 0.1.0
  */
-public final class HostApplicationService implements HostManagement {
+@Service
+@Transactional(readOnly = true)
+public class HostApplicationService implements HostManagement {
 
     private final HostRepository hostRepository;
 
@@ -32,8 +36,8 @@ public final class HostApplicationService implements HostManagement {
      */
     public HostApplicationService(HostRepository hostRepository) {
         this.hostRepository = Objects.requireNonNull(
-                hostRepository,
-                "Host repository must not be null"
+            hostRepository,
+            "Host repository must not be null"
         );
     }
 
@@ -41,16 +45,17 @@ public final class HostApplicationService implements HostManagement {
      * {@inheritDoc}
      */
     @Override
+    @Transactional
     public HostId create(CreateCommand command) {
         Objects.requireNonNull(command, "Create host command must not be null");
 
         Host host = Host.create(
-                command.displayName(),
-                command.hostname(),
-                command.port(),
-                command.username(),
-                command.credentialReference(),
-                command.expectedHostKeyFingerprint()
+            command.displayName(),
+            command.hostname(),
+            command.port(),
+            command.username(),
+            command.credentialReference(),
+            command.expectedHostKeyFingerprint()
         );
 
         hostRepository.save(host);
@@ -61,6 +66,7 @@ public final class HostApplicationService implements HostManagement {
      * {@inheritDoc}
      */
     @Override
+    @Transactional
     public boolean update(UpdateCommand command) {
         Objects.requireNonNull(command, "Update host command must not be null");
         Objects.requireNonNull(command.hostId(), "Host id must not be null");
@@ -72,12 +78,12 @@ public final class HostApplicationService implements HostManagement {
 
         Host host = existingHost.orElseThrow();
         host.updateConfiguration(
-                command.displayName(),
-                command.hostname(),
-                command.port(),
-                command.username(),
-                command.credentialReference(),
-                command.expectedHostKeyFingerprint()
+            command.displayName(),
+            command.hostname(),
+            command.port(),
+            command.username(),
+            command.credentialReference(),
+            command.expectedHostKeyFingerprint()
         );
 
         hostRepository.save(host);
@@ -92,7 +98,7 @@ public final class HostApplicationService implements HostManagement {
         Objects.requireNonNull(hostId, "Host id must not be null");
 
         return hostRepository.findById(hostId)
-                .map(this::toDetails);
+            .map(this::toDetails);
     }
 
     /**
@@ -101,21 +107,21 @@ public final class HostApplicationService implements HostManagement {
     @Override
     public List<Details> findAll() {
         return hostRepository.findAll().stream()
-                .map(this::toDetails)
-                .toList();
+            .map(this::toDetails)
+            .toList();
     }
 
     private Details toDetails(Host host) {
         SshConnectionTarget target = host.connectionTarget();
 
         return new Details(
-                host.id(),
-                host.displayName().value(),
-                target.hostname(),
-                target.port(),
-                target.username(),
-                target.credentialReference(),
-                target.expectedHostKeyFingerprint()
+            host.id(),
+            host.displayName().value(),
+            target.hostname(),
+            target.port(),
+            target.username(),
+            target.credentialReference(),
+            target.expectedHostKeyFingerprint()
         );
     }
 }

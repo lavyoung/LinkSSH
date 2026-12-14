@@ -7,6 +7,7 @@
 - 提供 Spring Boot 启动入口
 - 装配各个业务模块
 - 加载运行时配置
+- 装配 SQLite 数据源并执行 Flyway 迁移
 - 生成可执行应用程序 JAR
 - 执行完整应用上下文测试
 
@@ -63,6 +64,24 @@ linkssh-bootstrap
 - 密码、私钥、令牌和模型密钥不得提交到版本库
 - 本地专用配置文件必须加入 `.gitignore`
 - 默认配置应能在没有外部基础设施的情况下完成上下文启动
+- 本地数据目录由 `linkssh.storage.directory` 配置，默认位于
+  `${user.home}/.linkssh/data`
+- 测试必须覆盖该配置，不得向用户实际数据目录写入测试数据库
+- SQLite 外键校验、忙等待超时和 WAL 模式由组合根统一启用
+
+## 本地持久化装配
+
+`LinkSshDatabaseConfiguration` 只负责部署相关的数据源创建，不包含 Host 业务
+规则。启动后 Flyway 使用同一个 `DataSource` 执行 `db/migration` 下的全局迁移，
+Host 模块的 `SQLiteHostRepository` 再通过 Spring JDBC 访问该数据源。
+
+```text
+application.yml
+    → LinkSshDatabaseConfiguration
+    → DataSource
+    → Flyway migration
+    → SQLiteHostRepository
+```
 
 ## 构建
 

@@ -1,0 +1,265 @@
+package com.lavyoung.ai.linkssh.host.internal.infrastructure.persistence.sqlite;
+
+import com.lavyoung.ai.linkssh.host.CredentialReference;
+import com.lavyoung.ai.linkssh.host.HostId;
+import com.lavyoung.ai.linkssh.host.SshConnectionTarget;
+import com.lavyoung.ai.linkssh.host.SshHostKeyFingerprint;
+import com.lavyoung.ai.linkssh.host.internal.domain.Host;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.sqlite.SQLiteDataSource;
+
+import javax.sql.DataSource;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * 使用真实 SQLite 数据库验证 {@link SQLiteHostRepository} 的聚合持久化行为。
+ *
+ * <p>每个测试使用独立的临时数据库并执行正式 Flyway 迁移，确保 Repository
+ * Adapter、迁移脚本和 Host 聚合恢复逻辑能够协同工作。</p>
+ *
+ * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
+ * @since 0.1.0
+ */
+class SQLiteHostRepositoryTest {
+
+    private static final SshHostKeyFingerprint FINGERPRINT =
+            new SshHostKeyFingerprint(
+                    "SHA256:AbCdEf0123456789012345678901234567890123456"
+            );
+
+    @TempDir
+    private Path temporaryDirectory;
+
+    private DataSource dataSource;
+    private SQLiteHostRepository repository;
+
+    @BeforeEach
+    void setUp() {
+        SQLiteDataSource sqliteDataSource = new SQLiteDataSource();
+        sqliteDataSource.setUrl(databaseUrl("host-repository.db"));
+
+        Flyway.configure()
+                .dataSource(sqliteDataSource)
+                .locations("classpath:db/migration")
+                .load()
+                .migrate();
+
+        dataSource = sqliteDataSource;
+        repository = new SQLiteHostRepository(sqliteDataSource);
+    }
+
+    @Test
+    void shouldRejectNullDataSource() {
+        NullPointerException exception = assertThrows(
+                NullPointerException.class,
+                () -> new SQLiteHostRepository(null)
+        );
+
+        assertEquals("Data source must not be null", exception.getMessage());
+    }
+
+    @Test
+    void shouldSaveAndRestoreHost() {
+        Host host = createHost("Production Server");
+
+        repository.save(host);
+        Optional<Host> result = repository.findById(host.id());
+
+        assertTrue(result.isPresent());
+        Host restoredHost = result.orElseThrow();
+        assertAll(
+                () -> assertNotSame(host, restoredHost),
+                () -> assertHost(
+                        restoredHost,
+                        host.id(),
+                        "Production Server",
+                        "server.example.com",
+                        22,
+                        "deploy",
+                        host.connectionTarget().credentialReference(),
+                        FINGERPRINT
+                )
+        );
+    }
+
+    @Test
+    void shouldUpdateEveryMutableFieldWithoutInsertingDuplicate() throws SQLException {
+        Host host = createHost("Production Server");
+        repository.save(host);
+        CredentialReference updatedCredentialReference =
+                new CredentialReference(UUID.randomUUID());
+        SshHostKeyFingerprint updatedFingerprint = new SshHostKeyFingerprint(
+                "SHA256:ZbCdEf0123456789012345678901234567890123456"
+        );
+
+        host.updateConfiguration(
+                "Database Server",
+                "database.example.com",
+                2222,
+                "database-admin",
+                updatedCredentialReference,
+                updatedFingerprint
+        );
+        repository.save(host);
+
+        Host restoredHost = repository.findById(host.id()).orElseThrow();
+        assertAll(
+                () -> assertEquals(1, countHostRows()),
+                () -> assertHost(
+                        restoredHost,
+                        host.id(),
+                        "Database Server",
+                        "database.example.com",
+                        2222,
+                        "database-admin",
+                        updatedCredentialReference,
+                        updatedFingerprint
+                )
+        );
+    }
+
+    @Test
+    void shouldReturnEmptyWhenHostDoesNotExist() {
+        Optional<Host> result = repository.findById(HostId.newId());
+
+        assertTrue(result.isEmpty());
+    }
+
+    @Test
+    void shouldReturnAllRestoredHostsAsImmutableList() {
+        Host first = createHost("First Server");
+        Host second = createHost("Second Server");
+        repository.save(first);
+        repository.save(second);
+
+        List<Host> result = repository.findAll();
+
+        assertAll(
+                () -> assertEquals(2, result.size()),
+                () -> assertTrue(result.contains(first)),
+                () -> assertTrue(result.contains(second)),
+                () -> assertNotSame(first, findById(result, first.id())),
+                () -> assertNotSame(second, findById(result, second.id())),
+                () -> assertThrows(
+                        UnsupportedOperationException.class,
+                        () -> result.add(createHost("Third Server"))
+                )
+        );
+    }
+
+    @Test
+    void shouldReturnEmptyListWhenNoHostsExist() {
+        List<Host> result = repository.findAll();
+
+        assertTrue(result.isEmpty());
+    }
+
+    @Test
+    void shouldRejectNullHostWithoutWritingData() throws SQLException {
+        NullPointerException exception = assertThrows(
+                NullPointerException.class,
+                () -> repository.save(null)
+        );
+
+        assertAll(
+                () -> assertEquals("Host must not be null", exception.getMessage()),
+                () -> assertEquals(0, countHostRows())
+        );
+    }
+
+    @Test
+    void shouldRejectNullHostId() {
+        NullPointerException exception = assertThrows(
+                NullPointerException.class,
+                () -> repository.findById(null)
+        );
+
+        assertAll(
+                () -> assertEquals("Host id must not be null", exception.getMessage()),
+                () -> assertFalse(repository.findAll().iterator().hasNext())
+        );
+    }
+
+    private Host createHost(String displayName) {
+        return Host.create(
+                displayName,
+                "server.example.com",
+                22,
+                "deploy",
+                new CredentialReference(UUID.randomUUID()),
+                FINGERPRINT
+        );
+    }
+
+    private Host findById(List<Host> hosts, HostId hostId) {
+        return hosts.stream()
+                .filter(host -> host.id().equals(hostId))
+                .findFirst()
+                .orElseThrow();
+    }
+
+    private int countHostRows() throws SQLException {
+        try (
+                Connection connection = dataSource.getConnection();
+                Statement statement = connection.createStatement();
+                ResultSet resultSet = statement.executeQuery("SELECT COUNT(*) FROM hosts")
+        ) {
+            return resultSet.getInt(1);
+        }
+    }
+
+    private String databaseUrl(String fileName) {
+        String databasePath = temporaryDirectory.resolve(fileName)
+                .toAbsolutePath()
+                .toString()
+                .replace('\\', '/');
+        return "jdbc:sqlite:" + databasePath;
+    }
+
+    private void assertHost(
+            Host host,
+            HostId expectedHostId,
+            String expectedDisplayName,
+            String expectedHostname,
+            int expectedPort,
+            String expectedUsername,
+            CredentialReference expectedCredentialReference,
+            SshHostKeyFingerprint expectedFingerprint
+    ) {
+        SshConnectionTarget target = host.connectionTarget();
+
+        assertAll(
+                () -> assertEquals(expectedHostId, host.id()),
+                () -> assertEquals(expectedDisplayName, host.displayName().value()),
+                () -> assertEquals(expectedHostId, target.hostId()),
+                () -> assertEquals(expectedHostname, target.hostname()),
+                () -> assertEquals(expectedPort, target.port()),
+                () -> assertEquals(expectedUsername, target.username()),
+                () -> assertEquals(
+                        expectedCredentialReference,
+                        target.credentialReference()
+                ),
+                () -> assertEquals(
+                        expectedFingerprint,
+                        target.expectedHostKeyFingerprint()
+                )
+        );
+    }
+}

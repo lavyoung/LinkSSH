@@ -37,10 +37,13 @@ com.lavyoung.ai.linkssh.host
    └─ infrastructure
       └─ persistence
          └─ sqlite
+            ├─ HostRow
+            └─ SQLiteHostRepository
 ```
 
-`internal.infrastructure.persistence.sqlite` 是后续 SQLite Repository Adapter 的
-固定位置；该目录在实现适配器前不提前创建空包。
+`internal.infrastructure.persistence.sqlite` 保存 SQLite Repository Adapter 及其
+私有行映射类型。`HostRow` 只描述数据库记录，并通过领域工厂还原 `Host`，不得
+作为公开 API 或领域对象使用。
 
 ## 调用方向
 
@@ -62,13 +65,17 @@ com.lavyoung.ai.linkssh.host
 
 ## 模块依赖
 
-`linkssh-host` 的生产代码只依赖：
+`linkssh-host` 的生产代码依赖：
 
 - `linkssh-shared-kernel`
 - Spring Modulith API（仅用于声明模块边界）
+- Spring JDBC（仅用于 SQLite 基础设施适配器）
+- Spring Context（仅用于应用服务和适配器装配）
+- Spring Transaction（仅用于声明应用用例的事务边界）
 
-迁移集成测试额外使用 Flyway 和 SQLite JDBC。它们当前为测试作用域；正式运行时
-依赖和数据源由 `linkssh-bootstrap` 在实现 SQLite Adapter 后统一装配。
+迁移及 Repository 集成测试额外使用 Flyway 和 SQLite JDBC。正式运行时的
+`DataSource`、Flyway 和 SQLite 驱动由 `linkssh-bootstrap` 统一装配；Host 的
+Domain 和 Application 不读取数据库路径，也不依赖 SQLite 驱动类型。
 
 Execution 上下文可以通过公开的 `SshConnectionTarget` 使用主机连接契约，但不得
 访问 Host 聚合、Repository 或 SQLite Adapter。
@@ -84,6 +91,28 @@ Host 聚合的非敏感持久化状态。表中保存 `CredentialReference`，�
 - 不使用 `IF NOT EXISTS` 掩盖迁移历史错误。
 - 已经发布或在持久数据库执行过的迁移不得原地修改，后续结构变化必须新增迁移。
 - SQLite 迁移脚本内不手写事务边界，事务生命周期交由 Flyway 管理。
+
+## 持久化链路
+
+```text
+HostManagement
+    → HostApplicationService
+    → HostRepository
+    ← SQLiteHostRepository
+    → JdbcClient
+    → SQLite
+```
+
+- `SQLiteHostRepository` 使用参数化 SQL，创建和修改统一采用按 `HostId` 冲突更新。
+- `HostRow` 集中承担数据库行与领域聚合之间的双向转换，避免每个 Repository
+  方法重复映射，也不抽取跨上下文的通用 Mapper。
+- `HostApplicationService` 在应用层定义事务边界：创建和修改使用写事务，查询
+  使用只读事务；Repository 不自行决定一个完整业务用例的事务范围。
+- 运行时通过 WAL 和忙等待超时协调并发写入。独立 Host 的并发保存及写锁释放后
+  重试已经由真实文件数据库验证；相同 Host 的竞争修改当前仍是后写覆盖，不具备
+  乐观锁语义。
+- 数据库只保存 Host 的非敏感状态和 `CredentialReference`；凭据正文由后续
+  Credential Store Adapter 管理。
 
 ## 禁止事项
 
@@ -104,4 +133,22 @@ mvn -pl linkssh-host -am test
 
 ```powershell
 mvn -pl linkssh-host -am "-Dtest=HostMigrationTest" "-Dsurefire.failIfNoSpecifiedTests=false" test
+```
+
+只验证 Repository Adapter 时使用：
+
+```powershell
+mvn -pl linkssh-host -am "-Dtest=SQLiteHostRepositoryTest" "-Dsurefire.failIfNoSpecifiedTests=false" test
+```
+
+只验证应用事务边界时使用：
+
+```powershell
+mvn -pl linkssh-host -am "-Dtest=HostApplicationTransactionTest" "-Dsurefire.failIfNoSpecifiedTests=false" test
+```
+
+只验证 SQLite 并发写入与失败恢复时使用：
+
+```powershell
+mvn -pl linkssh-host -am "-Dtest=SQLiteHostRepositoryConcurrencyTest" "-Dsurefire.failIfNoSpecifiedTests=false" test
 ```

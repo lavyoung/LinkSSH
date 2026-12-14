@@ -1,6 +1,16 @@
+linkssh:
+  storage:
+    directory: ${LINKSSH_DATA_DIRECTORY:${user.home}/.linkssh/data}
+
 spring:
   application:
     name: linkssh
+  flyway:
+    locations: classpath:db/migration
+    validate-on-migrate: true
+  sql:
+    init:
+      mode: never
 
 server:
   port: 8080
