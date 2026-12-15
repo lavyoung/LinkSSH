@@ -6,7 +6,7 @@
 ## 1. 文档状态
 
 - 状态：Active
-- 规划版本：1.12
+- 规划版本：1.13
 - 最后更新：2026-12-15
 - 当前阶段：教程第 1-4 节，构建 Host 聚合、应用用例与持久化边界
 - 技术基线：Java 21、Maven 3.9+、Spring Boot 4.1.x
@@ -399,8 +399,11 @@ Session 状态属于 Execution，不写入主机配置表；严格主机密钥�
 SQLite 首版迁移、Repository Adapter、Spring Boot 运行时装配、应用事务边界、
 并发写入、失败恢复验证和 Credential Store Port 已经完成。ADR-0006 已接受，
 确定由操作系统密钥链按凭据保存独立的 32 字节 DEK，并由 Java 使用 AES-256-GCM
-加密版本化凭据文件。下一步先实现平台无关的文件格式、加解密与故障恢复规则，
-再实现 Windows Credential Manager DEK Adapter。
+加密版本化凭据文件。现已完成内部 DEK 存储契约、稳定失败异常、正文二进制编码和
+首版 AES-GCM 文件编解码，并通过 38 个专项测试验证长度边界、格式拒绝、加密往返、
+篡改拒绝、UUID 绑定和错误密钥失败。下一步实现 `AesGcmCredentialFileStore` 的文件
+读写、同引用串行化、原子替换和跨资源故障处理，再实现 Windows Credential Manager
+DEK Adapter。
 原教程中
 把密码、私钥、瞬时连接状态、可关闭的主机密钥校验和启动命令放入连接配置表的
 做法不进入 LinkSSH。
@@ -444,6 +447,7 @@ SQLite 和操作系统密钥链，远程模式连接独立 LinkSSH Server。首�
 
 | 日期 | 版本 | 变更 |
 |---|---|---|
+| 2026-12-15 | 1.13 | 完成凭据正文与 AES-GCM 文件编解码，通过 38 个专项测试，下一步实现文件存储与跨资源故障处理 |
 | 2026-12-15 | 1.12 | 接受 ADR-0006，确定每凭据独立 DEK、操作系统密钥链与 AES-256-GCM 凭据文件的混合存储架构 |
 | 2026-12-15 | 1.11 | 提出 ADR-0006，选择平台专用凭据 Adapter，并以 Windows 当前用户 DPAPI 作为首个实现 |
 | 2026-12-15 | 1.10 | 在 Execution 定义可替换的 SSH Credential Store Port，并以只读解析与写管理接口隔离最小权限 |

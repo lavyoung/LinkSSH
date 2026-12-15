@@ -56,6 +56,17 @@ SSH 客户端出站端口 `SshSessionPort` 位于内部应用层，只负责连�
 不得自行读取平台路径或判断部署模式。详细格式、失败策略和平台边界见
 [ADR-0006](../docs/adr/0006-platform-native-credential-storage.md)。
 
+当前在 `internal.infrastructure.credential` 已实现正文编码器
+`CredentialPayloadCodec` 和加密文件编码器 `CredentialFileCodec`，并定义内部
+`CredentialEncryptionKeyStore` 契约。正文字符字段使用大端序的 Java char，密码
+与口令上限为 16,384 个 char，私钥上限为 1 MiB。首版文件使用 4 字节 `LSHC`
+标识、1 字节版本、1 字节类型、1 字节 nonce 长度和 12 字节 nonce，后接密文与
+16 字节 GCM 标签。AAD 绑定标识、版本、类型和 UUID 的 16 字节表示。
+
+确认凭据不存在时解析端口返回空结果，存储不可用或文件损坏时通过
+`CredentialStoreUnavailableException` 报告固定、脱敏的失败。文件读写、原子替换、
+同引用串行化和真实操作系统密钥链适配仍待实现。
+
 具体实现放置在：
 
 ```text
@@ -97,6 +108,16 @@ mvn -pl linkssh-execution -am test
 ```powershell
 mvn -pl linkssh-execution -am "-Dtest=SshCredentialStorePortTest" "-Dsurefire.failIfNoSpecifiedTests=false" test
 ```
+
+验证正文与加密文件编解码时使用：
+
+```powershell
+mvn -pl linkssh-execution -am "-Dtest=CredentialPayloadCodecTest,CredentialFileCodecTest" "-Dsurefire.failIfNoSpecifiedTests=false" test
+```
+
+这 38 个专项用例覆盖字段边界、格式拒绝、密码和私钥往返、文件截断及附加数据、
+密文与标签篡改、UUID 替换、错误 DEK 和重复加密的 nonce 差异。测试使用合成材料，
+凭据文件编解码测试通过真实 JCE 实现执行加解密。
 
 如需使用受控真实服务器做可选验证，必须先阅读
 [真实 SSH 服务器冒烟测试指南](../docs/development/ssh-real-server-smoke-test.md)。
