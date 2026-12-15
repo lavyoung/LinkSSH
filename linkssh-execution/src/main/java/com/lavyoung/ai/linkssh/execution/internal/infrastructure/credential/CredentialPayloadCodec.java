@@ -2,6 +2,7 @@ package com.lavyoung.ai.linkssh.execution.internal.infrastructure.credential;
 
 
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.CredentialStoreUnavailableException;
+import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.CredentialStoreFailure;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.PasswordCredentialMaterial;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.PrivateKeyCredentialMaterial;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshCredentialMaterial;
@@ -101,17 +102,17 @@ final class CredentialPayloadCodec {
     SshCredentialMaterial decode(byte credentialType, byte[] payload) {
         Objects.requireNonNull(payload, "Credential payload must not be null");
         if (payload.length > MAX_PAYLOAD_BYTES) {
-            throw new CredentialStoreUnavailableException();
+            throw new CredentialStoreUnavailableException(CredentialStoreFailure.INVALID_FORMAT);
         }
         ByteBuffer buffer = ByteBuffer.wrap(payload).order(ByteOrder.BIG_ENDIAN);
         try {
             return switch (credentialType) {
                 case PASSWORD_TYPE -> decodePassword(buffer);
                 case PRIVATE_KEY_TYPE -> decodePrivateKey(buffer);
-                default -> throw new CredentialStoreUnavailableException();
+                default -> throw new CredentialStoreUnavailableException(CredentialStoreFailure.INVALID_FORMAT);
             };
         } catch (BufferUnderflowException e) {
-            throw new CredentialStoreUnavailableException();
+            throw new CredentialStoreUnavailableException(CredentialStoreFailure.INVALID_FORMAT, e);
         }
     }
 
@@ -168,7 +169,7 @@ final class CredentialPayloadCodec {
     private SshCredentialMaterial decodePrivateKey(ByteBuffer buffer) {
         int privateKeyLength = readLength(buffer, MAX_PRIVATE_KEY_BYTES, Byte.BYTES);
         if (privateKeyLength == 0) {
-            throw new CredentialStoreUnavailableException();
+            throw new CredentialStoreUnavailableException(CredentialStoreFailure.INVALID_FORMAT);
         }
         byte[] privateKey = new byte[privateKeyLength];
         char[] passphrase = null;
@@ -197,7 +198,7 @@ final class CredentialPayloadCodec {
     private int readLength(ByteBuffer buffer, int maximum, int bytesPerElement) {
         int length = buffer.getInt();
         if (length < 0 || length > maximum || length > buffer.remaining() / bytesPerElement) {
-            throw new CredentialStoreUnavailableException();
+            throw new CredentialStoreUnavailableException(CredentialStoreFailure.INVALID_FORMAT);
         }
         return length;
     }
@@ -217,7 +218,7 @@ final class CredentialPayloadCodec {
 
     private void requireEndOfPayload(ByteBuffer buffer) {
         if (buffer.hasRemaining()) {
-            throw new CredentialStoreUnavailableException();
+            throw new CredentialStoreUnavailableException(CredentialStoreFailure.INVALID_FORMAT);
         }
     }
 }

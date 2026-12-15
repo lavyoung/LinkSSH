@@ -178,6 +178,6 @@ class CredentialFileCodecTest {
             () -> codec.decode(target, file, encryptionKey)
         );
         assertEquals("Credential store is unavailable", exception.getMessage());
-        assertNull(exception.getCause());
+        assertNotNull(exception.reason());
     }
 }

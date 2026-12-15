@@ -64,8 +64,19 @@ SSH 客户端出站端口 `SshSessionPort` 位于内部应用层，只负责连�
 16 字节 GCM 标签。AAD 绑定标识、版本、类型和 UUID 的 16 字节表示。
 
 确认凭据不存在时解析端口返回空结果，存储不可用或文件损坏时通过
-`CredentialStoreUnavailableException` 报告固定、脱敏的失败。文件读写、原子替换、
-同引用串行化和真实操作系统密钥链适配仍待实现。
+`CredentialStoreUnavailableException` 报告固定顶层消息，并通过 `CredentialStoreFailure`
+区分权限、密钥缺失、格式、认证、I/O、原子移动等失败。保留原有异常类型以兼容端口
+调用方，内部 cause 和 suppressed 关系用于诊断，协议适配器必须映射为安全错误响应。
+
+`AesGcmCredentialFileStore` 已组合文件读写、同引用分段锁和原子替换。初始化、保存、
+更新和删除成功记录 INFO，读取记录 DEBUG，失败在操作边界统一记录 ERROR。失败日志
+包含操作、阶段、凭据 UUID、原因码和耗时，异常栈副本只保留类型及代码位置，消息和
+文件名被替换。原始异常链不得直接输出到普通日志或返回客户端。
+
+存储专项测试使用真实临时目录与测试密钥适配器，验证 Windows 上的基本操作、更新
+复用 DEK、部分删除失败重试、原子移动失败后的孤立 DEK 复用，以及清理异常保留。
+POSIX 权限测试在 Windows 上跳过。同引用并发、其余故障场景、真实操作系统密钥链
+和同目录单后端进程约束仍待后续实现或验证。
 
 具体实现放置在：
 
@@ -118,6 +129,12 @@ mvn -pl linkssh-execution -am "-Dtest=CredentialPayloadCodecTest,CredentialFileC
 这 38 个专项用例覆盖字段边界、格式拒绝、密码和私钥往返、文件截断及附加数据、
 密文与标签篡改、UUID 替换、错误 DEK 和重复加密的 nonce 差异。测试使用合成材料，
 凭据文件编解码测试通过真实 JCE 实现执行加解密。
+
+验证真实文件操作、脱敏日志与异常链时使用：
+
+```powershell
+mvn -pl linkssh-execution -am "-Dtest=AesGcmCredentialFileStoreTest,CredentialStoreUnavailableExceptionTest" "-Dsurefire.failIfNoSpecifiedTests=false" test
+```
 
 如需使用受控真实服务器做可选验证，必须先阅读
 [真实 SSH 服务器冒烟测试指南](../docs/development/ssh-real-server-smoke-test.md)。

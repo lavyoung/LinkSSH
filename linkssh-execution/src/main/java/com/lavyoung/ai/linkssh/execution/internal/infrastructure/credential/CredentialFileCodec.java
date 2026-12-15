@@ -1,10 +1,12 @@
 package com.lavyoung.ai.linkssh.execution.internal.infrastructure.credential;
 
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.CredentialStoreUnavailableException;
+import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.CredentialStoreFailure;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshCredentialMaterial;
 import com.lavyoung.ai.linkssh.host.CredentialReference;
 
 import javax.crypto.Cipher;
+import javax.crypto.AEADBadTagException;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.ByteBuffer;
@@ -126,7 +128,7 @@ final class CredentialFileCodec {
             buffer.put(ciphertext);
             return buffer.array();
         } catch (GeneralSecurityException e) {
-            throw new CredentialStoreUnavailableException();
+            throw new CredentialStoreUnavailableException(CredentialStoreFailure.CRYPTO_FAILURE, e);
         } finally {
             Arrays.fill(payload, (byte) 0);
         }
@@ -156,7 +158,7 @@ final class CredentialFileCodec {
         validateKey(encryptionKey);
 
         if (fileContent.length < MIN_FILE_BYTES || fileContent.length > MAX_FILE_BYTES) {
-            throw new CredentialStoreUnavailableException();
+            throw new CredentialStoreUnavailableException(CredentialStoreFailure.INVALID_FORMAT);
         }
 
         ByteBuffer buffer = ByteBuffer.wrap(fileContent).order(ByteOrder.BIG_ENDIAN);
@@ -168,7 +170,7 @@ final class CredentialFileCodec {
 
         if (magic != MAGIC || version != FORMAT_VERSION || !CredentialPayloadCodec.isSupportedType(credentialType)
             || nonceLength != NONCE_BYTES) {
-            throw new CredentialStoreUnavailableException();
+            throw new CredentialStoreUnavailableException(CredentialStoreFailure.INVALID_FORMAT);
         }
 
         byte[] nonce = new byte[NONCE_BYTES];
@@ -180,8 +182,10 @@ final class CredentialFileCodec {
             Cipher cipher = createCipher(Cipher.DECRYPT_MODE, reference, credentialType, encryptionKey, nonce);
             payload = cipher.doFinal(fileContent, HEADER_BYTES, fileContent.length - HEADER_BYTES);
             return payloadCodec.decode(credentialType, payload);
+        } catch (AEADBadTagException e) {
+            throw new CredentialStoreUnavailableException(CredentialStoreFailure.AUTHENTICATION_FAILED, e);
         } catch (GeneralSecurityException e) {
-            throw new CredentialStoreUnavailableException();
+            throw new CredentialStoreUnavailableException(CredentialStoreFailure.CRYPTO_FAILURE, e);
         } finally {
             if (payload != null) {
                 Arrays.fill(payload, (byte) 0);
