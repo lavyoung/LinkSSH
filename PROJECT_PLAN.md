@@ -6,8 +6,8 @@
 ## 1. 文档状态
 
 - 状态：Active
-- 规划版本：1.9
-- 最后更新：2026-12-14
+- 规划版本：1.12
+- 最后更新：2026-12-15
 - 当前阶段：教程第 1-4 节，构建 Host 聚合、应用用例与持久化边界
 - 技术基线：Java 21、Maven 3.9+、Spring Boot 4.1.x
 - Maven 坐标：`com.lavyoung.ai:linkssh`
@@ -170,6 +170,10 @@ com.lavyoung.ai.linkssh.<context>
 - 禁止模型绕过治理模块直接执行命令
 - 本地后端只绑定环回地址，并使用随机端口和短生命周期会话认证
 - SQLite 不保存凭据正文，凭据只通过可替换的受控存储按引用解析
+- 桌面本地凭据采用“每凭据独立 32 字节 DEK + AES-256-GCM 凭据文件”；操作系统
+  密钥链只保存 DEK，凭据正文、密文和密文路径均不进入 SQLite
+- 操作系统密钥链或加密文件不可用时明确失败，不得降级到明文文件、环境变量、
+  命令行参数、内存临时存储或数据库密文字段
 
 ## 9. 可读性规则
 
@@ -324,7 +328,11 @@ SFTP、终端和 AI 对话仍使用静态演示数据，不接入真实后端能
 - [x] 设计 SQLite 表结构和版本化迁移
 - [x] 实现 SQLite Repository Adapter
 - [x] 建立 Host 应用服务事务边界并验证提交、只读和回滚语义
-- [ ] 定义 Credential Store Port 和本地操作系统密钥链 Adapter
+- [x] 定义 Credential Store Port 并建立最小权限契约测试
+- [x] 评估本地操作系统凭据存储并接受 ADR-0006
+- [ ] 实现版本化凭据文件格式与 AES-256-GCM Credential Store Adapter
+- [ ] 实现 Windows Credential Manager DEK Adapter
+- [ ] 在对应桌面交付阶段实现 macOS Keychain 与 Linux Secret Service Adapter
 - [x] 覆盖 Repository 迁移、约束、并发和失败恢复集成测试
 
 SQLite 文件只允许 Java 后端访问，保存在操作系统应用数据目录。运行中的 SSH
@@ -389,7 +397,11 @@ Session 状态属于 Execution，不写入主机配置表；严格主机密钥�
 
 教程第 1-3 节已经完成。当前进入第 1-4 节实现阶段，Host 聚合、持久化端口、
 SQLite 首版迁移、Repository Adapter、Spring Boot 运行时装配、应用事务边界、
-并发写入和失败恢复验证已经完成。下一步定义 Credential Store Port。原教程中
+并发写入、失败恢复验证和 Credential Store Port 已经完成。ADR-0006 已接受，
+确定由操作系统密钥链按凭据保存独立的 32 字节 DEK，并由 Java 使用 AES-256-GCM
+加密版本化凭据文件。下一步先实现平台无关的文件格式、加解密与故障恢复规则，
+再实现 Windows Credential Manager DEK Adapter。
+原教程中
 把密码、私钥、瞬时连接状态、可关闭的主机密钥校验和启动命令放入连接配置表的
 做法不进入 LinkSSH。
 
@@ -432,6 +444,9 @@ SQLite 和操作系统密钥链，远程模式连接独立 LinkSSH Server。首�
 
 | 日期 | 版本 | 变更 |
 |---|---|---|
+| 2026-12-15 | 1.12 | 接受 ADR-0006，确定每凭据独立 DEK、操作系统密钥链与 AES-256-GCM 凭据文件的混合存储架构 |
+| 2026-12-15 | 1.11 | 提出 ADR-0006，选择平台专用凭据 Adapter，并以 Windows 当前用户 DPAPI 作为首个实现 |
+| 2026-12-15 | 1.10 | 在 Execution 定义可替换的 SSH Credential Store Port，并以只读解析与写管理接口隔离最小权限 |
 | 2026-12-14 | 1.9 | 完成 Host Repository 并发写入、写锁超时与释放后恢复测试，并记录同一 Host 后写覆盖风险 |
 | 2026-12-14 | 1.8 | 建立 Host 应用服务事务边界，验证写事务、只读事务及持久化异常回滚语义 |
 | 2026-12-14 | 1.7 | 完成 Host SQLite Repository Adapter、Spring Boot 数据源与 Flyway 装配，并通过真实 SQLite 及公开应用用例验证 |

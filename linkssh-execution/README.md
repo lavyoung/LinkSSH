@@ -43,6 +43,19 @@ SSH 客户端出站端口 `SshSessionPort` 位于内部应用层，只负责连�
 密码、私钥和口令使用可清除数组承载，调用方必须通过 try-with-resources 在
 认证结束后立即清理；凭据正文不得进入公开 API、日志、异常或会话缓存。
 
+凭据管理通过 `SshCredentialStorePort` 扩展保存、替换和删除能力。SSH 会话只
+依赖 `SshCredentialResolverPort`，不能获得凭据修改权限。桌面本地 Adapter 为
+每个 `CredentialReference` 生成独立的 32 字节 DEK，由操作系统密钥链保存 DEK，
+并用 AES-256-GCM 加密版本化凭据文件；服务端则实现独立的 Vault Adapter。Host
+聚合和 SQLite 只保存 `CredentialReference`，不保存凭据正文、密文、密钥、文件
+路径或文件格式版本。
+
+本地实现内部由 `AesGcmCredentialFileStore` 组合平台专用的
+`CredentialEncryptionKeyStore`。后者是 Infrastructure 内部协作者，不是新的
+应用端口，也不对其他模块公开。凭据目录由 Bootstrap 组合根注入，Execution
+不得自行读取平台路径或判断部署模式。详细格式、失败策略和平台边界见
+[ADR-0006](../docs/adr/0006-platform-native-credential-storage.md)。
+
 具体实现放置在：
 
 ```text
@@ -66,12 +79,23 @@ linkssh-execution
 
 任何由 AI 模型产生的命令都必须先经过治理模块，不允许 Agent 绕过治理流程直接操作 SSH Client。
 
+本地凭据实现还必须满足：每次加密生成新的 12 字节 GCM nonce；AAD 绑定文件格式、
+凭据类型和 `CredentialReference`；更新通过同目录临时文件和原子替换完成；密钥链
+或文件不可用时明确失败，禁止任何明文或弱保护降级。Java 数组和 JNA `Memory`
+只能进行尽力清零，不得对 JVM、密码学实现或操作系统内部副本作绝对清零承诺。
+
 ## 验证
 
 自动化验证使用进程内 Apache MINA SSH Server，不依赖开发者个人服务器：
 
 ```powershell
 mvn -pl linkssh-execution -am test
+```
+
+只验证 Credential Store 端口边界时使用：
+
+```powershell
+mvn -pl linkssh-execution -am "-Dtest=SshCredentialStorePortTest" "-Dsurefire.failIfNoSpecifiedTests=false" test
 ```
 
 如需使用受控真实服务器做可选验证，必须先阅读
