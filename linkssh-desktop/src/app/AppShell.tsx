@@ -2,8 +2,7 @@ import {useState} from "react";
 import {useTranslation} from "react-i18next";
 import {AgentPanel} from "../features/agent/AgentPanel";
 import {TerminalPanel} from "../features/execution/TerminalPanel";
-import {findHostById} from "../features/host/host.fixtures";
-import {useHostSelectionStore} from "../features/host/host.store";
+import {useSelectedHost} from "../features/host/host.store";
 import {SettingsDialog} from "../features/settings/SettingsDialog";
 import {ActivityBar} from "./ActivityBar";
 import {Header} from "./Header";
@@ -27,9 +26,7 @@ function clamp(
 export function AppShell() {
     const {t} = useTranslation();
 
-    const selectedHostId = useHostSelectionStore(
-        (state) => state.selectedHostId,
-    );
+    const selectedHost = useSelectedHost();
 
     const [activeSidebarView, setActiveSidebarView] =
         useState<SidebarView>("hosts");
@@ -40,8 +37,6 @@ export function AppShell() {
 
     const [sidebarWidth, setSidebarWidth] = useState(300);
     const [assistantWidth, setAssistantWidth] = useState(320);
-
-    const selectedHost = findHostById(selectedHostId);
 
     const noPanelVisible =
         !sidebarVisible &&
@@ -108,7 +103,11 @@ export function AppShell() {
     return (
         <div className="flex h-screen min-h-[640px] flex-col overflow-hidden bg-muted/50">
             <Header
-                currentConnection={selectedHost?.name}
+                currentConnection={
+                    selectedHost?.status === "online"
+                        ? selectedHost.name
+                        : undefined
+                }
                 sidebarVisible={sidebarVisible}
                 terminalVisible={terminalVisible}
                 assistantVisible={assistantVisible}
