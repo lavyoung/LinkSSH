@@ -40,6 +40,7 @@ ADR 编号一经使用不得重复。决策变化时新增 ADR，不重写历史
 | [0004](0004-separate-linkcode-repository.md) | 将代码智能体作为独立 LinkCode 仓库建设 | Accepted |
 | [0005](0005-dual-deployment-topology.md) | 同时支持自包含桌面与远程服务部署 | Accepted |
 | [0006](0006-platform-native-credential-storage.md) | 本地凭据采用系统密钥链 DEK 与 AES-GCM 文件混合存储 | Accepted |
+| [0007](0007-error-handling-and-operational-logging.md) | 统一失败契约、诊断日志与协议错误映射 | Proposed |
 
 ## 模板
 
