@@ -5,6 +5,7 @@ import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.Cred
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshCredentialMaterial;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshCredentialStorePort;
 import com.lavyoung.ai.linkssh.host.CredentialReference;
+import com.lavyoung.ai.linkssh.localstorage.OwnerOnlyFileAccess;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -320,17 +321,22 @@ public final class AesGcmCredentialFileStore implements SshCredentialStorePort {
     }
 
     private void writeAtomically(Path target, byte[] content) throws IOException {
-        Path temporary = Files.createTempFile(this.directory, ".credential-", ".tmp", temporaryFilePermissions());
+        Path temporary = OwnerOnlyFileAccess.createTempFile(
+            this.directory, ".credential-", ".tmp"
+        );
 
         Throwable primaryFailure = null;
         try {
-            try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+            try (FileChannel channel = FileChannel.open(
+                temporary, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS
+            )) {
                 ByteBuffer buffer = ByteBuffer.wrap(content);
                 while (buffer.hasRemaining()) {
                     channel.write(buffer);
                 }
                 channel.force(true);
             }
+
             Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException | RuntimeException | Error exception) {
             primaryFailure = exception;
@@ -357,68 +363,17 @@ public final class AesGcmCredentialFileStore implements SshCredentialStorePort {
     }
 
     private void verifyDirectory() throws IOException {
-        BasicFileAttributes attributes = Files.readAttributes(this.directory, BasicFileAttributes.class,
-            LinkOption.NOFOLLOW_LINKS);
+        BasicFileAttributes attributes = Files.readAttributes(
+            this.directory, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS
+        );
+
         if (!attributes.isDirectory()) {
-            throw new CredentialStoreUnavailableException(CredentialStoreFailure.INVALID_FORMAT);
-        }
-        PosixFileAttributeView posix = Files.getFileAttributeView(this.directory, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
-        if (posix != null) {
-            Set<PosixFilePermission> expected = PosixFilePermissions.fromString("rwx------");
-            if (!posix.readAttributes().permissions().equals(expected)) {
-                throw new CredentialStoreUnavailableException(CredentialStoreFailure.ACCESS_DENIED);
-            }
-            return;
+            throw new CredentialStoreUnavailableException(
+                CredentialStoreFailure.INVALID_FORMAT
+            );
         }
 
-        AclFileAttributeView acl = Files.getFileAttributeView(this.directory, AclFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
-        if (acl == null) {
-            throw new CredentialStoreUnavailableException(CredentialStoreFailure.OPERATION_UNSUPPORTED);
-        }
-
-        UserPrincipal owner = acl.getOwner();
-        List<AclEntry> entries = acl.getAcl();
-        boolean ownerAllowed = false;
-
-        for (AclEntry entry : entries) {
-            if (entry.type() == AclEntryType.ALLOW) {
-                if (!entry.principal().equals(owner)) {
-                    throw new CredentialStoreUnavailableException(CredentialStoreFailure.ACCESS_DENIED);
-                }
-                ownerAllowed = true;
-            }
-        }
-
-        if (!ownerAllowed) {
-            throw new CredentialStoreUnavailableException(CredentialStoreFailure.ACCESS_DENIED);
-        }
-    }
-
-    private FileAttribute<?> temporaryFilePermissions() throws IOException {
-        if (Files.getFileAttributeView(this.directory, PosixFileAttributeView.class) != null) {
-            return PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"));
-        }
-
-        UserPrincipal owner = Files.getOwner(this.directory);
-        AclEntry entry = AclEntry.newBuilder()
-            .setType(AclEntryType.ALLOW)
-            .setPrincipal(owner)
-            .setPermissions(EnumSet.allOf(AclEntryPermission.class))
-            .build();
-
-        List<AclEntry> entries = List.of(entry);
-
-        return new FileAttribute<List<AclEntry>>() {
-            @Override
-            public String name() {
-                return "acl:acl";
-            }
-
-            @Override
-            public List<AclEntry> value() {
-                return entries;
-            }
-        };
+        OwnerOnlyFileAccess.verifyDirectory(this.directory);
     }
 
     private static long elapsedMillis(long started) {

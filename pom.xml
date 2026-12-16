@@ -30,6 +30,7 @@
         <module>linkssh-agent</module>
         <module>linkssh-audit</module>
         <module>linkssh-interfaces</module>
+        <module>linkssh-local-storage</module>
         <module>linkssh-bootstrap</module>
     </modules>
 
@@ -55,6 +56,8 @@
         <!-- Build plugin versions -->
         <flatten-maven-plugin.version>1.8.0</flatten-maven-plugin.version>
         <maven-enforcer-plugin.version>3.6.3</maven-enforcer-plugin.version>
+
+        <jna.version>5.19.1</jna.version>
     </properties>
 
     <dependencyManagement>
@@ -80,6 +83,17 @@
                 <groupId>org.apache.sshd</groupId>
                 <artifactId>sshd-core</artifactId>
                 <version>${apache-sshd.version}</version>
+            </dependency>
+            <!-- Platform native access -->
+            <dependency>
+                <groupId>net.java.dev.jna</groupId>
+                <artifactId>jna</artifactId>
+                <version>${jna.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>net.java.dev.jna</groupId>
+                <artifactId>jna-platform</artifactId>
+                <version>${jna.version}</version>
             </dependency>
 
             <!-- LinkSSH internal modules -->
@@ -127,6 +141,12 @@
 
             <dependency>
                 <groupId>${project.groupId}</groupId>
+                <artifactId>linkssh-local-storage</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>${project.groupId}</groupId>
                 <artifactId>linkssh-bootstrap</artifactId>
                 <version>${project.version}</version>
             </dependency>
@@ -149,6 +169,13 @@
                     <configuration>
                         <release>${maven.compiler.release}</release>
                         <parameters>${maven.compiler.parameters}</parameters>
+                        <annotationProcessorPaths>
+                            <path>
+                                <groupId>org.projectlombok</groupId>
+                                <artifactId>lombok</artifactId>
+                                <version>${lombok.version}</version>
+                            </path>
+                        </annotationProcessorPaths>
                     </configuration>
                 </plugin>
 

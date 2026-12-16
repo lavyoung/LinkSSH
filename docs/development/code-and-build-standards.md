@@ -79,6 +79,11 @@ Spring Modulith 和 ArchUnit 在 `mvn verify` 中自动检查可以机械验证�
 - 使用业务语言命名，避免含义模糊的 `Manager`、`Helper`、`Common` 和 `Utils`。
 - Command、Query、Result 等不可变数据载体优先使用 `record`。
 - 有生命周期和业务行为的对象使用实体或聚合，不强行使用 `record`。
+- 纯依赖注入构造器可以使用 Lombok `@RequiredArgsConstructor`，必需依赖字段标注
+  `@NonNull` 保留非空检查；有转换、复制、资源初始化或领域不变量时保留显式构造器。
+- Lombok 版本由根继承的 Spring Boot 统一管理，根编译配置显式声明注解处理器，
+  使用模块按需声明 `provided` 依赖；生成构造器的业务意图和参数约束在类型及字段
+  Javadoc 中说明。凭据材料不使用自动生成的 `toString`、`@Data` 或 `@Builder`。
 - 正常语义下可能没有结果时返回 `Optional<T>`，但不将 Optional 用作字段或参数。
 - 集合返回空集合而不是 `null`，公开集合优先不可变。
 - 时间类型使用 `java.time`，不新增 `Date` 或 `SimpleDateFormat`。

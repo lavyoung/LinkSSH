@@ -6,7 +6,7 @@ import java.util.Optional;
 /**
  * 定义主机配置管理的公开应用门面。
  *
- * <p>该门面聚合同一 Host 聚合、同一持久化边界下的创建、修改和查询能力。
+ * <p>该门面聚合同一 Host 聚合、同一持久化边界下的创建、修改、删除和查询能力。
  * 入站适配器只能通过该接口管理主机，不得直接访问内部聚合或 Repository。</p>
  *
  * <p>所有命令和查询结果只保存凭据引用，不保存密码、私钥、Token 或其他凭据正文。</p>
@@ -35,6 +35,17 @@ public interface HostManagement {
      * @throws IllegalArgumentException 当名称或连接参数不合法时抛出
      */
     boolean update(UpdateCommand command);
+
+    /**
+     * 幂等删除指定主机的持久化配置。
+     *
+     * <p>仅删除配置记录，不隐式删除凭据或断开运行中的 SSH 会话。</p>
+     *
+     * @param hostId 需要删除配置的主机标识
+     * @return 实际删除配置时返回 {@code true}；配置不存在时返回 {@code false}
+     * @throws NullPointerException 当主机标识为 {@code null} 时抛出
+     */
+    boolean delete(HostId hostId);
 
     /**
      * 根据主机标识查询主机详情。

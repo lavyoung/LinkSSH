@@ -5,11 +5,12 @@
  * @since 0.1.0
  */
 @ApplicationModule(
-        displayName = "Execution",
-        allowedDependencies = {
-                "host",
-                "governance"
-        }
+    displayName = "Execution",
+    allowedDependencies = {
+        "host",
+        "governance",
+        "localstorage"
+    }
 )
 package com.lavyoung.ai.linkssh.execution;
 

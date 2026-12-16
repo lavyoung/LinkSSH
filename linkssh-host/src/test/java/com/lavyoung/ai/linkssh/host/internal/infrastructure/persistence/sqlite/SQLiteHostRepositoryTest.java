@@ -10,6 +10,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.sqlite.SQLiteDataSource;
+import org.springframework.dao.DataAccessException;
 
 import javax.sql.DataSource;
 import java.nio.file.Path;
@@ -195,6 +196,66 @@ class SQLiteHostRepositoryTest {
                 () -> assertEquals("Host id must not be null", exception.getMessage()),
                 () -> assertFalse(repository.findAll().iterator().hasNext())
         );
+    }
+
+    @Test
+    void shouldDeleteOnlySelectedHostAndKeepOtherHostWithSharedCredential() throws SQLException {
+        Host first = createHost("First Server");
+        var target = first.connectionTarget();
+        Host second = Host.create("Second Server", target.hostname(), target.port(), target.username(),
+            target.credentialReference(), target.expectedHostKeyFingerprint());
+        repository.save(first);
+        repository.save(second);
+
+        assertTrue(repository.deleteById(first.id()));
+        assertTrue(repository.findById(first.id()).isEmpty());
+        assertFalse(repository.deleteById(first.id()));
+        assertEquals(1, countHostRows());
+        assertEquals(target.credentialReference(),
+            repository.findById(second.id()).orElseThrow().connectionTarget().credentialReference());
+        assertTrue(new SQLiteHostRepository(dataSource).findById(first.id()).isEmpty());
+    }
+
+    @Test
+    void shouldReturnFalseForUnknownDeleteIdWithoutRemovingAnyHost() throws SQLException {
+        Host host = createHost("Existing Server");
+        repository.save(host);
+        assertFalse(repository.deleteById(HostId.newId()));
+        assertEquals(1, countHostRows());
+        assertTrue(repository.findById(host.id()).isPresent());
+    }
+
+    @Test
+    void shouldRejectNullDeleteIdWithoutRemovingAnyHost() throws SQLException {
+        Host host = createHost("Existing Server");
+        repository.save(host);
+        assertThrows(NullPointerException.class, () -> repository.deleteById(null));
+        assertEquals(1, countHostRows());
+    }
+
+    @Test
+    void shouldPropagateDatabaseDeleteFailureAndAllowRecovery() throws SQLException {
+        Host host = createHost("Existing Server");
+        repository.save(host);
+        try (var connection = dataSource.getConnection(); var statement = connection.createStatement()) {
+            statement.execute("""
+                CREATE TRIGGER reject_host_delete BEFORE DELETE ON hosts
+                BEGIN
+                    SELECT RAISE(ABORT, 'Simulated deletion failure');
+                END
+                """);
+        }
+        try {
+            assertThrows(DataAccessException.class, () -> repository.deleteById(host.id()));
+            assertTrue(repository.findById(host.id()).isPresent());
+            assertEquals(1, countHostRows());
+        } finally {
+            try (var connection = dataSource.getConnection(); var statement = connection.createStatement()) {
+                statement.execute("DROP TRIGGER reject_host_delete");
+            }
+        }
+        assertTrue(repository.deleteById(host.id()));
+        assertTrue(repository.findById(host.id()).isEmpty());
     }
 
     private Host createHost(String displayName) {

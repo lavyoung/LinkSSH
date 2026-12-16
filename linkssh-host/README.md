@@ -14,7 +14,7 @@
   - `HostManagement.CreateCommand`
   - `HostManagement.UpdateCommand`
   - `HostManagement.Details`
-  - 创建、修改、单查和列表操作
+  - 创建、修改、删除、单查和列表操作
 
 其他模块和入站适配器只能依赖这些公开类型，不得访问 `internal`。
 
@@ -57,11 +57,16 @@ com.lavyoung.ai.linkssh.host
 ```
 
 - Application 只编排用例，不承载主机名称、端口或身份等核心规则。
-- 创建、修改、单查和列表围绕同一 Host 聚合与 Repository 边界，由一个内聚的
+- 创建、修改、删除、单查和列表围绕同一 Host 聚合与 Repository 边界，由一个内聚的
   `HostApplicationService` 实现；出现独立事务、数据源或安全策略后再拆分。
 - Domain 不依赖 Spring、SQLite、JDBC、SSH SDK 或 HTTP 类型。
 - Infrastructure 负责数据库映射，不向内层泄漏数据库记录或驱动异常。
 - Repository 只保存 `CredentialReference`，不保存凭据正文。
+
+主机配置删除经 HostManagement.delete → HostApplicationService 的写事务 →
+HostRepository.deleteById → SQLite 的参数化 DELETE 执行。实际删除返回 true，
+不存在或重复删除返回 false；数据库失败继续传播，不转换为 false。删除不隐式删除
+可能共享的凭据，也不隐式关闭 SSH 会话。测试验证幂等、参数、隔离、事务及失败恢复。
 
 ## 模块依赖
 

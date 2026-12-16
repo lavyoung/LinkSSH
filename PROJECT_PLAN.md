@@ -6,9 +6,9 @@
 ## 1. 文档状态
 
 - 状态：Active
-- 规划版本：1.16
+- 规划版本：1.32
 - 最后更新：2026-12-16
-- 当前阶段：教程第 1-4 节，构建 Host 聚合、应用用例与持久化边界
+- 当前阶段：暂停额外扩展，第 1-5 节核心用例验收完成，开始第 1-6 节 HTTP 接口对接
 - 技术基线：Java 21、Maven 3.9+、Spring Boot 4.1.x
 - Maven 坐标：`com.lavyoung.ai:linkssh`
 - 基础包名：`com.lavyoung.ai.linkssh`
@@ -81,6 +81,7 @@ LinkSSH 与未来 LinkCode 可以统一使用 `com.lavyoung.ai` Maven Group ID �
 | 模块 | 职责 |
 |---|---|
 | `linkssh-shared-kernel` | 极少量稳定的共享领域类型 |
+| `linkssh-local-storage` | 本地所有者专用文件权限、受限目录和独占目录锁技术支持 |
 | `linkssh-host` | 主机、连接配置、凭据引用和主机指纹 |
 | `linkssh-execution` | SSH 会话、命令执行和文件传输 |
 | `linkssh-agent` | AgentRun、对话、工具调用和模型适配 |
@@ -98,6 +99,8 @@ LinkSSH 与未来 LinkCode 可以统一使用 `com.lavyoung.ai` Maven Group ID �
 interfaces → 各业务模块公开 API
 agent → execution、governance
 execution → host、governance
+execution.infrastructure → localstorage
+bootstrap → localstorage
 audit → 其他模块发布的事件契约
 业务模块 → shared-kernel
 bootstrap → 所有需要装配的模块
@@ -119,6 +122,10 @@ bootstrap → 所有需要装配的模块
 12. 桌面端和 Tauri 不得绕过应用用例直接访问 SQLite 或凭据存储。
 
 ### 7.1 模块内部目录约定
+
+`linkssh-local-storage` 是 ADR-0008 接受的技术支持模块，根包公开两个具体技术类，
+模块内不建立领域与应用分层。它不依赖其他 LinkSSH 模块，仅供组合根和业务模块的
+Infrastructure 使用，不向 shared-kernel 放置文件权限或锁工具。
 
 业务模块使用模块根包作为 Spring Modulith 的公开 API 面，内部实现统一放入
 `internal`，目录含义如下：
@@ -337,7 +344,7 @@ SFTP、终端和 AI 对话仍使用静态演示数据，不接入真实后端能
 
 ### P1.2：主机配置本地持久化
 
-状态：进行中
+状态：第 1-4 节核心已完成，本地凭据安全扩展暂停
 
 - [x] 梳理教程第 1-4 节并识别凭据、运行状态和主机信任边界
 - [x] 确定桌面本地模式使用 SQLite 保存非敏感持久化数据
@@ -349,10 +356,22 @@ SFTP、终端和 AI 对话仍使用静态演示数据，不接入真实后端能
 - [x] 建立 Host 应用服务事务边界并验证提交、只读和回滚语义
 - [x] 定义 Credential Store Port 并建立最小权限契约测试
 - [x] 评估本地操作系统凭据存储并接受 ADR-0006
-- [ ] 实现版本化凭据文件格式与 AES-256-GCM Credential Store Adapter
-- [ ] 实现 Windows Credential Manager DEK Adapter
+- [x] 实现版本化凭据文件格式与 AES-256-GCM Credential Store Adapter
+- [x] 验证文件 Adapter 同引用并发串行化、更新失败保留旧数据及跨资源失败重试
+- [x] 实现 Windows Credential Manager DEK Adapter
+- [x] 验证真实 Windows DEK 读写、重复创建拒绝、幂等删除及新 JVM 读取
+- [x] 在 Execution 内部定义 local-windows 凭据 Bean 装配
+- [x] Bootstrap 提供受限凭据目录、非敏感命名空间和凭据目录单写入者生命周期
+- [x] 按 ADR-0008 创建 local-storage 技术模块并迁移两个消费者的重复文件安全逻辑
+- [x] 为现有 SSH 会话 Adapter 建立 Spring 启停装配并验证客户端与凭据解析器的关闭顺序
+- [ ] 验证装配后的凭据保存、重启读取与 SSH 连接链路
 - [ ] 在对应桌面交付阶段实现 macOS Keychain 与 Linux Secret Service Adapter
 - [x] 覆盖 Repository 迁移、约束、并发和失败恢复集成测试
+
+用户已明确暂停额外扩展，保留已完成实现和未提交改动。第 1-4 节核心完成不等于
+第一章全部完成；当前按用户最新要求回到第 1-5 节，依次补齐 1-5、1-6、1-7。
+公开 SSH 会话用例及原章节所需的最小连接链路属于第一章必需内容，按原文推进；
+不借此恢复跨平台密钥链、整体日志迁移或其他非章节必需扩展。
 
 SQLite 文件只允许 Java 后端访问，保存在操作系统应用数据目录。运行中的 SSH
 Session 状态属于 Execution，不写入主机配置表；严格主机密钥校验不能设计为
@@ -414,7 +433,119 @@ Session 状态属于 Execution，不写入主机配置表；严格主机密钥�
 
 ## 11. 当前迭代
 
-教程第 1-3 节已经完成。当前进入第 1-4 节实现阶段，Host 聚合、持久化端口、
+### 当前学习主线：补齐原教程第一章
+
+已读取本地第 1-5 节正文，并核对第 1-6、1-7 节的目标及流程。后续按下表推进，
+每节均完成行为验证后才能标记完成，不以额外技术建设替代原章节验收。
+
+| 节次 | 原章节目标 | 当前状态与缺口 |
+|---|---|---|
+| 1-1 至 1-3 | 工程、UI、SSH 基础连接 | 已完成既有验收 |
+| 1-4 | 连接配置库表及持久化 | 核心已完成 |
+| 1-5 | 连接配置 CRUD、连接/断开/状态查询用例及测试 | 核心用例已验收，沿用既有 Host/Execution 安全边界 |
+| 1-6 | 后端连接管理 API 与前端交互对接 | 推进中；主机 CRUD 与会话协议已验收，开始前端请求层和主机查询对接 |
+| 1-7 | 终端打开、输入、输出、尺寸调整与断连处理 | 未完成；等待 1-6 验收 |
+
+第 1-5 节继续沿用 Host 与 Execution 分工。主机删除是按 HostId 幂等删除配置，
+由 HostManagement、HostApplicationService、HostRepository 和 SQLite Adapter
+贯通；实际删除返回 true，不存在返回 false。删除不隐式清理可能共享的凭据，也
+不对运行中的会话执行隐式操作。应用写用例负责事务，Adapter 使用单条参数化 DELETE，
+不增加迁移脚本、软删除、回收站或新的服务接口。
+
+主机删除已由用户完成四个生产文件，助手补充九个删除相关测试，Host 模块 90 个
+测试通过，覆盖幂等、未知标识、null 拒绝、共享凭据引用的其他主机不受影响、写事务
+提交与失败触发回滚，以及真实 SQLite 删除失败后的保留与恢复。
+当前教程直接在对话中讲解并给出完整文件代码，文档仅作参考，不替代逐步教学。
+
+已新增 SshSessionManagement 门面与 SshSessionApplicationService 实现，
+按 HostId 调用 HostManagement 读取已保存的连接信息，再委托 SshSessionPort。
+同一门面收拢连接、断开和状态查询，继续区分 HostId 与 SshSessionId。主机不存在
+时 connect 返回 Optional.empty，已尝试连接则返回现有成功或失败结果；超时参数
+使用正数 Duration。数据库读取事务结束后再进行网络连接，不以长事务包裹 SSH。
+应用服务不读取部署模式、不访问 Host internal；在现有 SSH 基础设施配置中装配。
+该步骤由用户手写完成。30 个契约、应用编排和配置专项测试通过，包含构造器空
+依赖拒绝、零/负超时、主机不存在不连接、完整目标和超时传递、稳定失败保留、
+依赖异常传播、断开和状态查询，以及通过公开门面建立真实回环 SSH 连接。
+回环测试使用合成凭据解析器与 Host 公开门面替身，不等同于持久化全链路登录。
+
+按用户偏好引入 Lombok 简化纯依赖构造器。根编译配置显式声明注解处理器，版本
+沿用 Spring Boot 管理的 lombok.version，使用模块按需声明 provided 依赖。
+SshSessionApplicationService 使用 RequiredArgsConstructor 与字段 NonNull，
+构造器测试验证空依赖仍被拒绝；有资源初始化、转换或领域不变量的构造器保留显式实现。
+
+第 1-6 节已在 Interfaces 中新增主机查询 Controller，调用 HostManagement
+的列表和详情用例，并映射独立 HTTP 响应 DTO。只增加实际使用的 spring-webmvc 和
+provided Lombok 依赖，版本由根继承的 Spring Boot 管理。不增加独立 API 模块、
+额外领域服务或复制 Repository。路径为 GET /api/hosts 与 GET /api/hosts/{hostId}，
+缺失主机返回 404，列表为空时返回 200 与空数组。六个真实 HTTP 集成测试通过，
+使用公开应用门面准备临时 SQLite 数据，验证空列表、列表映射、中文详情、未知主机、
+非法 UUID 和删除后 404，不访问其他模块 internal，也不创建凭据正文。
+
+已新增 POST /api/hosts，使用 HostConfigurationRequest 与独立 CreateHostResponse。
+Interfaces 按需增加 Spring Boot 管理的 spring-boot-starter-validation。请求格式
+由 Bean Validation 校验，端口使用非空 Integer 区分遗漏与合法数值，凭据 UUID
+和主机指纹必须提供，指纹格式与既有公开值对象一致。Controller 只转换 Command 并
+调用 HostManagement.create，返回 201、新主机 UUID 和 Location，不查询后再构造响应。
+不使用全局 IllegalArgumentException → 400 映射掩盖内部错误，不增加统一异常迁移。
+27 个创建 HTTP 用例已通过，加上原有六个查询用例共 33 个，验证 201、Location、
+中文与首尾空白规范化、创建后查询、必需字段遗漏/null/空白、端口范围、非法 UUID、
+指纹格式及缺失/损坏 JSON 的 400，非法请求不改变既有配置。
+
+已补 PUT 与 DELETE /api/hosts/{hostId}，将 CreateHostRequest 重命名为
+HostConfigurationRequest，复用同一组字段与校验，分别提供
+toCreateCommand 和 toUpdateCommand(HostId)，不复制两套相同请求约束。
+PUT 是完整配置替换，DELETE 只删除配置；成功返回 204，不存在返回 404，删除
+重复请求不产生副作用。Controller 仅调用 HostManagement.update/delete，不做
+查询后再修改，不清理凭据或关闭会话。新增 13 个 HTTP 用例通过，连同创建查询共
+46 个，验证字段完整替换、身份保留、重复更新、未知主机、非法请求保留原值、
+删除后的查询与重复删除，以及其他配置不受影响。
+
+已定义 Interfaces 的 SshSessionController 与独立
+SessionStatusResponse。GET /api/ssh-sessions/{sessionId} 返回会话 UUID 和状态字符串，
+未注册返回 404；DELETE 同一路径委托已有 disconnect，以固定五秒关闭等待返回
+204，不存在时同样幂等返回 204。Controller 仅调用 Execution 公开门面，不查询
+Host、不访问内部会话端口、不删除主机配置。当前会话门面只在 local-windows
+Profile 下装配，Controller 使用相同 Profile，默认主机配置 API 不受影响；
+不提前创建远程凭据装配。11 个 MockMvc 协议用例通过，真实扫描 Controller 并
+注入公开会话门面替身，覆盖全部状态、404、非法 UUID、重复断开、关闭失败传播及
+Profile 关闭时无路由；该测试不连接系统密钥链或真实 SSH。Modulith 与 ArchUnit
+17 个边界检查通过。
+
+用户已将 Host HTTP DTO 分入 host.request 与 host.response，本项目沿用该组织
+方式。用户已将会话 Controller 移至 rest/ssh，SessionStatusResponse 移至
+rest/ssh/response，package/import 已对齐。28 个会话协议和架构检查通过，未扩大
+模块公开 API，也未改变已有 URL 或用例行为。
+
+已新增 POST /api/ssh-sessions 与 ssh.request.ConnectSessionRequest，
+仅接收非空主机 UUID，不接收凭据正文或前端自选会话 ID。Controller 生成新会话
+标识，使用十秒网络、十秒认证等待，委托已有 SshSessionManagement.connect。
+主机不存在返回 404；连接成功返回 201、既有 SessionStatusResponse 和 Location。
+失败使用 ProblemDetail，固定安全 title/detail，携带现有 failure 名称及 sessionId
+用于关联与清理，不输出原始异常。失败 HTTP 映射为：凭据不可用/指纹冲突 409，
+远端认证拒绝 422，超时 504，目标不可达 502，客户端不可用 503，未预期失败 500。
+这些是当前入口对既有结果的显式协议映射，不启动 ADR-0007 的整体迁移，也不捕获
+全部异常转换为 400。Controller 保持 local-windows Profile，成功后客户端可按
+Location 查询状态，关闭仍使用已有 DELETE。会话 MVC 协议测试现有 29 个，全部
+通过，覆盖不同请求生成新 ID、201 与 Location、查询和断开、主机不存在、非法
+JSON/UUID/null、全部七种失败的 HTTP 和 ProblemDetail 映射，以及未预期异常传播。
+这些测试采用公开门面替身，不代表系统密钥链到 SSH 的完整 HTTP 登录已验收。
+
+下一手写步骤在 Desktop 的 src/app/api/request.ts 提供基于 fetch 的 JSON 请求层，
+以 ApiError 保存 HTTP 状态，不将后端 detail/message 直接作为界面文案；允许传入
+AbortSignal，不自动重试或切换 Endpoint。src/features/host/host.api.ts 定义独立
+HTTP 响应类型及列表/详情查询，不修改现有演示视图模型和 Store。Vite 的 /api
+开发代理指向 127.0.0.1:8080，VITE_API_BASE_URL 可显式覆盖非敏感 Endpoint。
+空 base URL 仅服务当前同源开发联调，安装包 Endpoint 与 Java 生命周期尚未实现，
+不能将 Vite 代理当成生产拓扑。完成请求层后再接真实列表、CRUD、会话和国际化错误。
+凭据正文入口仍待后续小步，第一章整体尚未完成。
+
+原文中的数据库凭据正文、默认加密密钥、持久化瞬时连接状态与关闭主机密钥校验
+选项不进入 LinkSSH，继续遵守现有 ADR。原文的流程编排按项目约定放在 Application。
+第二章暂不启动；其 2-1、2-2 标题已确认，正文仍待补充。
+
+### 已完成基础与暂停的扩展
+
+教程第 1-1 至 1-3 节已经完成，第 1-4 节的主机库表与持久化核心已完成。Host 聚合、持久化端口、
 SQLite 首版迁移、Repository Adapter、Spring Boot 运行时装配、应用事务边界、
 并发写入、失败恢复验证和 Credential Store Port 已经完成。ADR-0006 已接受，
 确定由操作系统密钥链按凭据保存独立的 32 字节 DEK，并由 Java 使用 AES-256-GCM
@@ -422,10 +553,42 @@ SQLite 首版迁移、Repository Adapter、Spring Boot 运行时装配、应用�
 首版 AES-GCM 文件编解码，并通过 38 个专项测试验证长度边界、格式拒绝、加密往返、
 篡改拒绝、UUID 绑定和错误密钥失败。`AesGcmCredentialFileStore` 已加入文件读写、
 同引用分段锁、原子替换、失败分类、内部异常链和脱敏操作日志，并在 Windows 真实
-临时目录验证保存、更新、删除及部分失败恢复。当前先评审 ADR-0007 的全局异常与
-日志设计，并按接受后的阶段 A/B 迁移现有凭据及 SSH 诊断，再补齐并发及剩余故障
-场景验证、实现 Windows Credential Manager DEK Adapter。POSIX 权限用例需在支持该权限模型的
-平台执行，同目录单后端进程约束仍由后续 Bootstrap 生命周期管理落实。
+临时目录验证保存、更新、删除及部分失败恢复。文件 Adapter 专项测试现有 27 个用例，
+Windows 上 25 个通过、2 个 POSIX 权限用例跳过，覆盖同引用操作串行化、不同锁分段
+并行、更新各阶段失败保留旧密文/DEK、删除失败重试、密钥创建失败恢复及缺失密钥拒绝
+覆盖。Windows Credential Manager DEK Adapter 已实现，专项测试包含真实密钥链、
+新 JVM 读取和原生调用模拟，验证 DEK 生命周期、命名空间隔离、并发创建保护、错误
+映射及读取原生缓冲区清零/释放。Bootstrap 和模块内部基础设施配置已完成首轮
+装配验证，保存主机、凭据重启读取与 SSH 连接的完整应用链路仍待实现。
+ADR-0007 的整体迁移独立排期，仅穿插处理
+当前链路必需的诊断。POSIX 权限用例需在支持该权限模型的
+平台执行；凭据目录单后端进程约束已由 Bootstrap 生命周期管理落实，其他数据
+目录不自动获得同一保证。
+装配先在 Execution 内部定义 Profile 配置，再由 Bootstrap 注入中立的 Path Bean
+与命名空间属性。Execution 的配置声明实际使用的 spring-context 依赖，版本由
+根 Spring Boot 父 POM 管理，保持 Bootstrap 不直接引用其他模块 internal 类型。
+ADR-0008 的本地文件安全复用已落实，local-storage 模块及 Bootstrap、Execution
+两个消费者已完成迁移与首轮目录装配、生命周期验收。
+local-storage 模块已完成首轮 Windows 验证：8 个测试中 7 个通过、1 个 POSIX
+用例跳过，包含真实跨进程锁竞争；已修正新建目录所有者与非阻塞取锁问题。
+Bootstrap 已声明 local-storage 依赖并委托目录准备与锁生命周期，通过 Profile、
+容器关闭释放锁、双容器竞争测试。ArchUnit 已限制技术模块的调用方与反向依赖，
+Modulith 已验证 localstorage 模块识别及现有边界。Execution 已完成文件权限实现
+迁移，保留非法目录类型的失败分类及原有并发、原子替换和故障恢复行为。文件专项
+现有 27 个用例，Windows 上 25 个通过、2 个 POSIX 用例跳过；新增校验初始化和
+保存、解析、删除在目录 ACL 变宽后拒绝访问，原密文与 DEK 保持不变。
+Execution 配置集成测试已验证真实 Windows 密钥链与加密文件的 Spring 装配、
+只读和读写端口指向同一 Bean、容器重建后读取及双资源幂等删除。该测试由夹具提供
+符合 Bootstrap 契约的目录与锁，不等同于操作系统重启、新 JVM 全链路或 SSH 登录。
+SshSessionConfiguration 已在 local-windows Profile 下装配现有 SSH 会话 Adapter，
+由 Spring 调用 start/close。四个专项用例验证 Profile 未启用时不装配、缺少解析器
+时明确启动失败、客户端先于可关闭解析器销毁，以及真实回环 SSH 会话在关闭容器后
+释放并拒绝再次连接。测试采用运行时合成凭据和固定主机指纹，不访问个人服务器；
+凭据目录释放由 Bootstrap 的独立生命周期测试覆盖，尚未完成全装配关闭顺序验收。
+第一章所需的主机、凭据与 SSH 最小应用链路随 1-5、1-6 推进，其余扩展仍暂停。
+本次模块回归曾观察到 MINA SSHD 关闭期间后台线程报告 `Executor has been shut down`，
+测试及随后完整构建仍通过。该关闭竞争需在 SSH 生命周期回归中跟踪，不作为凭据
+文件并发及故障恢复已覆盖的范围。
 原教程中
 把密码、私钥、瞬时连接状态、可关闭的主机密钥校验和启动命令放入连接配置表的
 做法不进入 LinkSSH。
@@ -469,6 +632,22 @@ SQLite 和操作系统密钥链，远程模式连接独立 LinkSSH Server。首�
 
 | 日期 | 版本 | 变更 |
 |---|---|---|
+| 2026-12-16 | 1.32 | 会话协议 29 个用例通过，开始 1-6 前端请求层、Vite 开发代理和主机查询 API |
+| 2026-12-16 | 1.31 | 会话目录对齐并通过 28 个协议与架构检查，确定建立连接 POST 的输入、成功和安全失败响应 |
+| 2026-12-16 | 1.30 | 会话状态与断开的 11 个 MVC 用例通过，登记用户 DTO 分包及待对齐的会话物理目录 |
+| 2026-12-16 | 1.29 | 主机 CRUD 共 46 个 HTTP 验证通过，推进独立 SSH 会话状态与幂等断开接口 |
+| 2026-12-16 | 1.28 | 主机创建与查询共 33 个真实 HTTP 用例通过；推进共享配置请求及修改、删除接口 |
+| 2026-12-16 | 1.27 | 完成主机列表与详情的六个真实 HTTP 验证，推进 1-6 创建配置接口与请求校验 |
+| 2026-12-16 | 1.26 | 验证 Lombok 构造器及公开 SSH 会话用例，30 个专项测试通过；开始 1-6 主机查询 HTTP 适配 |
+| 2026-12-16 | 1.25 | 完成主机配置删除及九个专项测试，Host 90 个测试通过；推进 1-5 公开 SSH 会话应用门面 |
+| 2026-12-16 | 1.24 | 按用户最新要求回到第一章，核对 1-5 正文并登记 1-5 至 1-7 验收缺口，先补齐主机配置删除用例 |
+| 2026-12-16 | 1.23 | 按用户要求暂停扩展并转入原教程第二章，确认 2-1、2-2 标题，等待 2-1 正文后开始章节教学 |
+| 2026-12-16 | 1.22 | 完成 SSH 会话 Adapter 的 Spring 启停装配，验证 Profile、缺失依赖、客户端销毁顺序和真实回环会话关闭 |
+| 2026-12-16 | 1.21 | 完成 local-storage 两个消费者迁移、架构与生命周期校验，并验证 Windows 凭据 Spring 装配和容器重建后读取 |
+| 2026-12-16 | 1.20 | 接受 ADR-0008，提取 local-storage 技术模块，复用所有者文件权限与目录独占锁 |
+| 2026-12-16 | 1.19 | 明确模块内凭据 Bean 配置与 Bootstrap 目录生命周期分工，通过中立输入保持 internal 封装 |
+| 2026-12-16 | 1.18 | 完成 Windows Credential Manager DEK Adapter，并建立真实密钥链、新 JVM 读取、原生错误及内存释放专项测试 |
+| 2026-12-16 | 1.17 | 将日志异常迁移独立排期，完成文件存储并发及故障恢复验收，独立标记第 1-4 节核心完成并推进 Windows DEK 与重启连接链路 |
 | 2026-12-16 | 1.16 | 扩充 ADR-0007 的八项执行约定，明确静态校验局限、中断恢复、脱敏预算、错误码兼容与审计失败一致性 |
 | 2026-12-15 | 1.15 | 提出 ADR-0007，整体规划上下文失败契约、统一协议错误、日志与诊断责任、关联 ID 和分阶段迁移 |
 | 2026-12-15 | 1.14 | 为本地凭据存储加入失败分类、异常链及 SLF4J 脱敏操作日志，修正权限判断与临时文件权限，补充真实文件及诊断测试 |

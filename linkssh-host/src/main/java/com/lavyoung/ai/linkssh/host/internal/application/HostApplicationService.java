@@ -13,7 +13,7 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * 编排主机配置创建、修改和查询的应用服务。
+ * 编排主机配置创建、修改、删除和查询的应用服务。
  *
  * <p>这些操作围绕同一 Host 聚合和 Repository 边界，因此由一个内聚应用服务
  * 统一实现。主机配置的业务规则由 {@link Host} 聚合负责，持久化技术由
@@ -35,10 +35,7 @@ public class HostApplicationService implements HostManagement {
      * @throws NullPointerException 当持久化端口为 {@code null} 时抛出
      */
     public HostApplicationService(HostRepository hostRepository) {
-        this.hostRepository = Objects.requireNonNull(
-            hostRepository,
-            "Host repository must not be null"
-        );
+        this.hostRepository = Objects.requireNonNull(hostRepository, "Host repository must not be null");
     }
 
     /**
@@ -88,6 +85,16 @@ public class HostApplicationService implements HostManagement {
 
         hostRepository.save(host);
         return true;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
+    @Transactional
+    public boolean delete(HostId hostId) {
+        Objects.requireNonNull(hostId, "Host id must not be null");
+        return hostRepository.deleteById(hostId);
     }
 
     /**

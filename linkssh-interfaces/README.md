@@ -29,9 +29,36 @@ Controller 只能调用业务模块公开的应用 API。
 
 ## 包结构
 
-当前 P0 阶段不创建具体 Java 包。
+当前进入教程第 1-6 节，已实现主机列表与详情的 REST 查询适配器，路径为
+GET /api/hosts 与 GET /api/hosts/{hostId}。Controller 仅调用 HostManagement，
+并转换为本协议独立 HostResponse。Bootstrap 的六个真实 HTTP 集成用例已验证
+路由、JSON 字段、中文、空列表、404、非法 UUID 及 SQLite 装配。
 
-后续适配器实现放置在：
+已实现 POST /api/hosts、独立创建 Request/Response 及 Bean Validation，返回 201、
+主机 ID 和 Location。27 个创建用例与六个查询用例通过，验证创建后查询、规范化、
+字段遗漏与非法输入的 400，以及非法请求不改变已有数据。
+
+已实现 PUT/DELETE /api/hosts/{hostId}；HostConfigurationRequest 与创建和完整更新
+共用字段约束，成功 204，不存在 404。新增 13 个用例，主机 CRUD 合计 46 个 HTTP
+测试通过，覆盖更新规范化、身份保留、非法请求保留原值和删除隔离。
+
+已实现 GET/DELETE /api/ssh-sessions/{sessionId}，仅调用 Execution 公开门面。
+GET 返回状态或 404，DELETE 幂等返回 204；与当前会话装配使用相同 local-windows
+Profile。采用公开门面替身验证协议，不连接平台密钥链或真实 SSH。
+
+用户采用 request/response 分包：主机 DTO 位于 rest.host.request/response。
+会话文件目录已对齐：Controller 位于 rest.ssh，响应位于 rest.ssh.response。
+28 个会话协议与模块边界检查通过。
+
+已实现 POST /api/ssh-sessions，ConnectSessionRequest 仅包含 hostId，
+由后端生成会话 ID。成功返回 201、状态响应和 Location，未知主机返回 404；
+既有失败分类通过安全 ProblemDetail 映射为 409/422/504/502/503/500，携带
+failure 与 sessionId，不暴露底层异常。网络和认证各十秒，Controller 继续保持
+local-windows Profile。会话 MVC 测试已扩展至 29 个，全部通过，包括连接到查询、
+断开的协议链路、全部失败映射和无 Profile 时禁用。凭据正文入口与前端对接尚未
+完成，不提前创建 SSE 或 WebSocket，也不提前实现远程模式装配。
+
+适配器实现按实际需要放置在：
 
 ```text
 com.lavyoung.ai.linkssh.interfaces.internal

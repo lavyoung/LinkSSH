@@ -5,6 +5,9 @@ import com.tngtech.archunit.junit.AnalyzeClasses;
 import com.tngtech.archunit.junit.ArchTest;
 import com.tngtech.archunit.lang.ArchRule;
 
+import static com.tngtech.archunit.base.DescribedPredicate.not;
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAPackage;
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static com.tngtech.archunit.library.dependencies.SlicesRuleDefinition.slices;
 
@@ -24,6 +27,31 @@ import static com.tngtech.archunit.library.dependencies.SlicesRuleDefinition.sli
 class ArchitectureTest {
 
     private static final String BASE_PACKAGE = "com.lavyoung.ai.linkssh";
+
+    /**
+     * 本地文件技术 API 仅供当前组合根与 Execution 基础设施使用。
+     */
+    @ArchTest
+    static final ArchRule LOCAL_STORAGE_MUST_ONLY_BE_USED_BY_APPROVED_ADAPTERS = noClasses()
+            .that().resideOutsideOfPackages(
+                    BASE_PACKAGE,
+                    BASE_PACKAGE + ".localstorage..",
+                    BASE_PACKAGE + ".execution.internal.infrastructure.."
+            )
+            .should().dependOnClassesThat().resideInAPackage(BASE_PACKAGE + ".localstorage..")
+            .because("文件权限与锁不能进入业务公开契约、领域、应用或入站接口层");
+
+    /**
+     * 本地文件技术模块不反向依赖其他 LinkSSH 模块或组合根。
+     */
+    @ArchTest
+    static final ArchRule LOCAL_STORAGE_MUST_NOT_DEPEND_ON_APPLICATION_MODULES = classes()
+            .that().resideInAPackage(BASE_PACKAGE + ".localstorage..")
+            .should().onlyDependOnClassesThat(
+                    resideInAPackage(BASE_PACKAGE + ".localstorage..")
+                            .or(not(resideInAPackage(BASE_PACKAGE + "..")))
+            )
+            .because("localstorage 只提供独立的文件安全技术能力");
 
     /**
      * 限界上下文之间不能形成循环依赖。

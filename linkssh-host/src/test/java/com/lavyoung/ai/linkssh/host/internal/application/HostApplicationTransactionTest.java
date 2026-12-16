@@ -108,6 +108,40 @@ class HostApplicationTransactionTest {
         );
     }
 
+    @Test
+    void shouldOpenWriteTransactionAndCommitWhenDeletingHost() {
+        HostManagement service = context.getBean(HostManagement.class);
+        var repository = context.getBean(RecordingHostRepository.class);
+        var transactions = context.getBean(RecordingTransactionManager.class);
+        Host host = createHost();
+        repository.seed(host);
+
+        assertTrue(service.delete(host.id()));
+        assertTrue(repository.transactionActiveOnDelete);
+        assertFalse(repository.transactionReadOnlyOnDelete);
+        assertEquals(1, transactions.commitCount());
+        assertEquals(0, transactions.rollbackCount());
+        assertTrue(repository.findById(host.id()).isEmpty());
+    }
+
+    @Test
+    void shouldPropagateDeleteFailureAndRequestRollback() {
+        HostManagement service = context.getBean(HostManagement.class);
+        var repository = context.getBean(RecordingHostRepository.class);
+        var transactions = context.getBean(RecordingTransactionManager.class);
+        Host host = createHost();
+        repository.seed(host);
+        var failure = new IllegalStateException("Simulated deletion failure");
+        repository.deleteFailure = failure;
+
+        assertEquals(failure, assertThrows(IllegalStateException.class, () -> service.delete(host.id())));
+        assertTrue(repository.transactionActiveOnDelete);
+        assertFalse(repository.transactionReadOnlyOnDelete);
+        assertEquals(0, transactions.commitCount());
+        assertEquals(1, transactions.rollbackCount());
+        assertTrue(repository.findById(host.id()).isPresent());
+    }
+
     private HostManagement.CreateCommand createCommand() {
         return new HostManagement.CreateCommand(
             "Production Server",
@@ -158,6 +192,19 @@ class HostApplicationTransactionTest {
         private boolean transactionActiveOnFind;
         private boolean transactionReadOnlyOnFind;
         private boolean failOnSave;
+        private boolean transactionActiveOnDelete;
+        private boolean transactionReadOnlyOnDelete;
+        private RuntimeException deleteFailure;
+
+        @Override
+        public boolean deleteById(HostId hostId) {
+            transactionActiveOnDelete = TransactionSynchronizationManager.isActualTransactionActive();
+            transactionReadOnlyOnDelete = TransactionSynchronizationManager.isCurrentTransactionReadOnly();
+            if (deleteFailure != null) {
+                throw deleteFailure;
+            }
+            return hosts.remove(java.util.Objects.requireNonNull(hostId)) != null;
+        }
 
         @Override
         public void save(Host host) {

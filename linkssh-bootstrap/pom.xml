@@ -47,6 +47,10 @@
             <groupId>${project.groupId}</groupId>
             <artifactId>linkssh-interfaces</artifactId>
         </dependency>
+        <dependency>
+            <groupId>${project.groupId}</groupId>
+            <artifactId>linkssh-local-storage</artifactId>
+        </dependency>
 
         <!-- Runtime framework -->
         <dependency>

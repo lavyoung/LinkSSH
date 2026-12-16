@@ -30,6 +30,7 @@ class ModularityTest {
     @Test
     void detectsPlannedModules() {
         assertThat(MODULES.getModuleByName("shared")).isPresent();
+        assertThat(MODULES.getModuleByName("localstorage")).isPresent();
         assertThat(MODULES.getModuleByName("host")).isPresent();
         assertThat(MODULES.getModuleByName("governance")).isPresent();
         assertThat(MODULES.getModuleByName("execution")).isPresent();

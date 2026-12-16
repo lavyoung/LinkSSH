@@ -64,6 +64,16 @@ SshCredentialStorePort
 凭据文件 Adapter 注入应用数据目录；Execution 不读取平台路径，也不判断本地或
 远程部署模式。
 
+Spring 装配保留模块封装。Bootstrap 通过显式 `local-windows` Profile 选择本地
+Windows 凭据配置，并提供名为 `linkSshCredentialDirectory` 的 `Path` Bean 和
+`linkssh.credentials.namespace` 非敏感属性。目录准备、权限与单写入者生命周期
+由 Bootstrap 负责，Execution 内部配置消费这些输入并创建本模块内部 Adapter。
+Bootstrap 不 import Execution 的 internal 类型，其他模块继续只消费公开用例。
+远程 Vault 配置使用独立装配，不能同时启用本地 Windows 凭据 Profile。
+
+文件权限及独占锁的复用按后续 ADR-0008 实施。Bootstrap 管理资源生命周期，
+Execution 在文件操作前校验权限，两者复用 local-storage 的同一技术实现。
+
 远程模式使用独立的受控 Vault Adapter 实现 `SshCredentialStorePort`，不复用本地
 密钥链或本地凭据文件。
 

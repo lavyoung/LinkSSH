@@ -50,7 +50,8 @@ linkssh-bootstrap
 ├── linkssh-execution
 ├── linkssh-agent
 ├── linkssh-audit
-└── linkssh-interfaces
+├── linkssh-interfaces
+└── linkssh-local-storage
 ```
 
 只有 `bootstrap` 可以承担最终应用装配职责。
@@ -82,6 +83,20 @@ application.yml
     → Flyway migration
     → SQLiteHostRepository
 ```
+
+## 本地凭据目录生命周期
+
+`local-windows` Profile 下，`LinkSshCredentialConfiguration` 根据配置创建
+`LinkSshCredentialDirectory`。该生命周期对象委托 local-storage 创建受限目录并
+取得独占锁，通过 `linkSshCredentialDirectory` Path Bean 向 Execution 提供目录。
+Spring 容器关闭时调用 close 释放锁，目录及固定锁文件保留。
+
+目录权限、所有权检查及文件锁实现集中在 local-storage。Bootstrap 不访问
+Execution internal，也不在组合根重新实现文件权限规则。当前锁只保护配置的
+凭据目录，不代表 SQLite 或其他数据目录已采用同一单进程约束。
+
+目录配置测试验证 Profile 未启用时不创建资源、关闭容器释放锁、第二个容器
+初始化失败且不会释放首个容器的锁。测试只使用临时目录，不访问系统密钥链。
 
 ## 构建
 

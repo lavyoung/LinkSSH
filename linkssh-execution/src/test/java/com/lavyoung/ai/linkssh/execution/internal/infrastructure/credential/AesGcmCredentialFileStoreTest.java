@@ -38,6 +38,7 @@ import java.nio.file.attribute.AclFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.nio.file.attribute.FileAttribute;
 import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -81,6 +82,10 @@ class AesGcmCredentialFileStoreTest {
 
     @BeforeEach
     void prepareDirectoryAndCaptureLogs() throws IOException {
+        // 模拟 Bootstrap 已准备的当前用户专用目录，避免继承管理员组所有权。
+        var currentUser = directory.getFileSystem().getUserPrincipalLookupService()
+            .lookupPrincipalByName(System.getProperty("user.name"));
+        Files.setOwner(directory, currentUser);
         if (Files.getFileStore(directory).supportsFileAttributeView("posix")) {
             Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("rwx------"));
         } else {
@@ -296,6 +301,60 @@ class AesGcmCredentialFileStoreTest {
         } finally {
             Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("rwx------"));
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"INITIALIZE", "STORE", "RESOLVE", "DELETE"})
+    void shouldRejectBroadAclBeforeAccessingCredentialResources(String operation) throws IOException {
+        AclFileAttributeView acl = Files.getFileAttributeView(directory, AclFileAttributeView.class);
+        assumeTrue(acl != null, "Requires an ACL file system");
+        var currentUser = directory.getFileSystem().getUserPrincipalLookupService()
+            .lookupPrincipalByName(System.getProperty("user.name"));
+        var otherPrincipal = Files.getFileAttributeView(directory.getParent(), AclFileAttributeView.class)
+            .getAcl().stream().filter(entry -> entry.type() == AclEntryType.ALLOW)
+            .map(AclEntry::principal).filter(principal -> !principal.equals(currentUser)).findFirst();
+        assumeTrue(otherPrincipal.isPresent(), "Fixture parent has no other allowed principal");
+
+        var store = new AesGcmCredentialFileStore(directory, keys);
+        try (var material = new PasswordCredentialMaterial(new char[0])) {
+            store.store(reference, material);
+        }
+        byte[] originalFile = Files.readAllBytes(file());
+        byte[] originalKey = keys.values.get(reference).clone();
+        var originalAcl = acl.getAcl();
+        var broad = new ArrayList<>(originalAcl);
+        broad.add(AclEntry.newBuilder().setType(AclEntryType.ALLOW)
+            .setPrincipal(otherPrincipal.orElseThrow()).setPermissions(AclEntryPermission.READ_DATA).build());
+        try {
+            acl.setAcl(broad);
+            var effectiveAcl = acl.getAcl();
+            events.list.clear();
+            try (var replacement = new PasswordCredentialMaterial(new char[1])) {
+                var failure = assertThrows(CredentialStoreUnavailableException.class, () -> {
+                    switch (operation) {
+                        case "INITIALIZE" -> new AesGcmCredentialFileStore(directory, keys);
+                        case "STORE" -> store.store(reference, replacement);
+                        case "RESOLVE" -> store.resolve(reference).ifPresent(credential -> credential.close());
+                        case "DELETE" -> store.delete(reference);
+                        default -> throw new AssertionError("Unsupported test operation");
+                    }
+                });
+                assertEquals(CredentialStoreFailure.ACCESS_DENIED, failure.reason());
+                assertInstanceOf(AccessDeniedException.class, failure.getCause());
+            }
+            assertEquals(effectiveAcl, acl.getAcl());
+            assertTrue(Arrays.equals(originalFile, Files.readAllBytes(file())));
+            assertTrue(Arrays.equals(originalKey, keys.values.get(reference)));
+            assertEquals(1, keys.created);
+            assertEquals(1, events.list.stream().filter(event -> event.getLevel() == Level.ERROR).count());
+            assertTrue(logOutput().contains("stage=VERIFY_DIRECTORY"));
+            assertFalse(logOutput().contains(directory.toString()));
+            assertNoTemporaryFiles();
+        } finally {
+            Arrays.fill(originalKey, (byte) 0);
+            acl.setAcl(originalAcl);
+        }
+        assertEquals(0, resolvedPasswordLength(store, reference));
     }
 
     @ParameterizedTest

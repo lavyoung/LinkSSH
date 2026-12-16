@@ -14,7 +14,8 @@
 
 本模块：
 
-- 不负责保存主机和凭据，通过 `linkssh-host` 的公开 API 获取主机连接信息
+- 不负责保存主机配置，通过 `linkssh-host` 的公开 API 获取主机连接信息
+- 凭据正文由内部存储端口管理，Host 与 SQLite 只持有凭据引用
 - 不自行决定命令风险，通过 `linkssh-governance` 的公开 API 请求风险判断和授权
 - 不包含 AI 模型调用或提示词处理
 - 不向 Agent 暴露底层 SSH Client
@@ -34,9 +35,23 @@ com.lavyoung.ai.linkssh.execution
 - `SshSessionStatus`：连接、断开和失败等会话生命周期状态
 - `SshConnectionResult`：互斥表达连接成功或失败的密封结果
 - `SshConnectionFailure`：隔离底层客户端异常的稳定失败分类
+- `SshSessionManagement`：连接、断开与状态查询公开应用门面，ConnectCommand 仅包含
+  主机及会话标识和正数超时，主机不存在返回空结果，不发起网络连接
+
+`SshSessionApplicationService` 使用 HostManagement 的公开查询结果构造连接目标，
+然后委托内部 SshSessionPort，不访问 Host internal，不以数据库事务包裹网络等待。
+服务的纯依赖构造器由 Lombok 生成，NonNull 保留必需依赖校验。30 个命令、应用及
+装配专项测试通过；公开门面已在真实回环 SSH 测试中完成认证，测试的 Host 查询与
+凭据解析器为替身，不代表持久化和平台密钥链到 SSH 的全链路已经验收。
 
 SSH 客户端出站端口 `SshSessionPort` 位于内部应用层，只负责连接、断开和
 状态查询，不属于其他模块可以直接调用的公开 API。
+
+`SshSessionConfiguration` 在 `local-windows` Profile 下创建现有
+`ApacheMinaSshSessionAdapter`，只注入 `SshCredentialResolverPort`，由 Spring
+调用 start/close。配置测试验证未启用时不装配、缺少解析器时启动失败、客户端先于
+可关闭解析器销毁，以及关闭容器后真实回环 SSH 会话释放、状态清空和拒绝新连接。
+该测试使用合成解析器，不代表系统密钥链、SQLite 与 SSH 全链路已经联通。
 
 凭据解析同样位于内部应用层：`SshCredentialResolverPort` 只接受 Host 上下文
 提供的 `CredentialReference`，并返回短生命周期的 `SshCredentialMaterial`。
@@ -75,14 +90,22 @@ SSH 客户端出站端口 `SshSessionPort` 位于内部应用层，只负责连�
 
 存储专项测试使用真实临时目录与测试密钥适配器，验证 Windows 上的基本操作、更新
 复用 DEK、部分删除失败重试、原子移动失败后的孤立 DEK 复用，以及清理异常保留。
-文件存储专项测试已扩展到 23 个用例。通过门闩控制重叠执行，并检查竞争线程确实
+文件存储专项测试已扩展到 27 个用例。通过门闩控制重叠执行，并检查竞争线程确实
 阻塞于持锁线程，验证同引用保存/解析/删除的串行化及不同锁分段的独立推进。
 在真实临时目录上注入临时文件创建、部分写入、刷盘和原子移动失败，验证旧文件和
 DEK 保持不变、临时文件清理及后续恢复。测试还覆盖密钥创建前后报错、已有密文缺失
 DEK 时拒绝覆盖，以及文件删除失败时保留 DEK 并允许重试。
 
-Windows 上该专项 21 个通过，2 个 POSIX 权限用例按平台条件跳过。同目录单后端
-进程约束及进程强制终止/断电恢复仍待对应交付阶段验证。
+Windows 上该专项 25 个通过，2 个 POSIX 权限用例按平台条件跳过。初始化、保存、
+解析和删除在目录 ACL 变宽后均拒绝访问，保留原密文和 DEK，并保留失败 cause 与
+脱敏日志。目录权限和受限临时文件创建已委托 local-storage；Bootstrap 持有该
+凭据目录的独占锁，每次凭据文件操作仍重新验证目录。
+
+`WindowsCredentialConfigurationIntegrationTest` 验证真实 Windows 密钥链和加密
+文件的 Spring 装配，确认只读、读写端口共用一个 Bean，并在关闭和重建容器后读取
+合成凭据、幂等删除文件及 DEK。目录与锁由测试按 Bootstrap 契约提供，该测试不
+等同于完整 Bootstrap 启动、操作系统重启、新 JVM 全链路或真实 SSH 登录验证。
+进程强制终止与断电恢复仍待对应交付阶段验证。
 
 `WindowsCredentialManagerKeyStore` 通过 JNA 5.19.1 的四个原生函数绑定访问当前
 Windows 用户的通用凭据条目。条目名称为 `<namespace>/dek/<uuid>`，正文固定为
@@ -109,7 +132,8 @@ com.lavyoung.ai.linkssh.execution.internal
 linkssh-execution
 ├── linkssh-shared-kernel
 ├── linkssh-host
-└── linkssh-governance
+├── linkssh-governance
+└── linkssh-local-storage（仅 Infrastructure 使用）
 ```
 
 只允许访问依赖模块的公开 API。
@@ -129,6 +153,12 @@ linkssh-execution
 
 ```powershell
 mvn -pl linkssh-execution -am test
+```
+
+验证 SSH Spring 启停与真实回环会话关闭时使用：
+
+```powershell
+mvn -pl linkssh-execution -am "-Dtest=SshSessionConfigurationTest" "-Dsurefire.failIfNoSpecifiedTests=false" test
 ```
 
 只验证 Credential Store 端口边界时使用：
@@ -158,6 +188,12 @@ mvn -pl linkssh-execution -am "-Dtest=AesGcmCredentialFileStoreTest,CredentialSt
 
 ```powershell
 mvn -pl linkssh-execution -am "-Dtest=WindowsCredentialManagerKeyStoreTest,WindowsCredentialManagerKeyStoreIntegrationTest" "-Dsurefire.failIfNoSpecifiedTests=false" test
+```
+
+验证真实 Windows 凭据 Spring 装配与容器重建后读取时使用：
+
+```powershell
+mvn -pl linkssh-execution -am "-Dtest=WindowsCredentialConfigurationIntegrationTest" "-Dsurefire.failIfNoSpecifiedTests=false" test
 ```
 
 如需使用受控真实服务器做可选验证，必须先阅读

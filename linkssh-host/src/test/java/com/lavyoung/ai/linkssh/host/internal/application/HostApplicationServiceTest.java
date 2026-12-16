@@ -304,6 +304,39 @@ class HostApplicationServiceTest {
         );
     }
 
+    @Test
+    void shouldDeleteOnlySelectedHostAndAllowRepeatedDeletion() {
+        var repository = new InMemoryHostRepository();
+        var service = new HostApplicationService(repository);
+        Host first = createHost("First Server");
+        Host second = createHost("Second Server");
+        repository.seed(first);
+        repository.seed(second);
+
+        assertTrue(service.delete(first.id()));
+        assertTrue(service.findById(first.id()).isEmpty());
+        assertFalse(service.delete(first.id()));
+        assertTrue(service.findById(second.id()).isPresent());
+        assertEquals(1, service.findAll().size());
+    }
+
+    @Test
+    void shouldReturnFalseWhenDeletingUnknownHost() {
+        var service = new HostApplicationService(new InMemoryHostRepository());
+        assertFalse(service.delete(HostId.newId()));
+    }
+
+    @Test
+    void shouldRejectNullDeleteIdAndPreserveExistingHost() {
+        var repository = new InMemoryHostRepository();
+        Host host = createHost("Existing Server");
+        repository.seed(host);
+        var service = new HostApplicationService(repository);
+
+        assertThrows(NullPointerException.class, () -> service.delete(null));
+        assertTrue(service.findById(host.id()).isPresent());
+    }
+
     private HostManagement.CreateCommand createCommand() {
         return new HostManagement.CreateCommand(
                 "  Production Server  ",
@@ -360,6 +393,11 @@ class HostApplicationServiceTest {
         private int saveCount;
         private int findByIdCount;
         private int findAllCount;
+
+        @Override
+        public boolean deleteById(HostId hostId) {
+            return hosts.remove(Objects.requireNonNull(hostId)) != null;
+        }
 
         @Override
         public void save(Host host) {
