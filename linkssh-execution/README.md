@@ -75,8 +75,25 @@ SSH 客户端出站端口 `SshSessionPort` 位于内部应用层，只负责连�
 
 存储专项测试使用真实临时目录与测试密钥适配器，验证 Windows 上的基本操作、更新
 复用 DEK、部分删除失败重试、原子移动失败后的孤立 DEK 复用，以及清理异常保留。
-POSIX 权限测试在 Windows 上跳过。同引用并发、其余故障场景、真实操作系统密钥链
-和同目录单后端进程约束仍待后续实现或验证。
+文件存储专项测试已扩展到 23 个用例。通过门闩控制重叠执行，并检查竞争线程确实
+阻塞于持锁线程，验证同引用保存/解析/删除的串行化及不同锁分段的独立推进。
+在真实临时目录上注入临时文件创建、部分写入、刷盘和原子移动失败，验证旧文件和
+DEK 保持不变、临时文件清理及后续恢复。测试还覆盖密钥创建前后报错、已有密文缺失
+DEK 时拒绝覆盖，以及文件删除失败时保留 DEK 并允许重试。
+
+Windows 上该专项 21 个通过，2 个 POSIX 权限用例按平台条件跳过。同目录单后端
+进程约束及进程强制终止/断电恢复仍待对应交付阶段验证。
+
+`WindowsCredentialManagerKeyStore` 通过 JNA 5.19.1 的四个原生函数绑定访问当前
+Windows 用户的通用凭据条目。条目名称为 `<namespace>/dek/<uuid>`，正文固定为
+32 字节 DEK，创建拒绝覆盖已有条目。使用 CRED_PERSIST_LOCAL_MACHINE 保存本机
+当前用户后续会话可读取的条目。生产与测试使用不同命名空间。
+
+Windows 专项包含真实密钥链往返、独立数组、重复及并发创建拒绝、幂等删除、
+命名空间隔离和新 JVM 读取。新 JVM 只接收命名空间、UUID 和随机 DEK 的摘要，
+凭据正文不经参数、环境变量或输出传递。测试结束后只删除本次随机命名空间条目。
+原生函数模拟测试验证错误码、cause、参数校验和读取内存清零后 CredFree 释放。
+这些测试不等同于重启操作系统、签名安装包或精简 Runtime 验证。
 
 具体实现放置在：
 
@@ -134,6 +151,13 @@ mvn -pl linkssh-execution -am "-Dtest=CredentialPayloadCodecTest,CredentialFileC
 
 ```powershell
 mvn -pl linkssh-execution -am "-Dtest=AesGcmCredentialFileStoreTest,CredentialStoreUnavailableExceptionTest" "-Dsurefire.failIfNoSpecifiedTests=false" test
+```
+
+以下 Windows 专项会创建并清理独立命名空间的合成测试 DEK，平台不可用时明确失败，
+非 Windows 主机按平台条件跳过：
+
+```powershell
+mvn -pl linkssh-execution -am "-Dtest=WindowsCredentialManagerKeyStoreTest,WindowsCredentialManagerKeyStoreIntegrationTest" "-Dsurefire.failIfNoSpecifiedTests=false" test
 ```
 
 如需使用受控真实服务器做可选验证，必须先阅读

@@ -1,0 +1,4 @@
+linkssh:
+  credentials:
+    directory: ${LINKSSH_CREDENTIAL_DIRECTORY:${user.home}/.linkssh/credentials}
+    namespace: com.lavyoung.ai.linkssh
