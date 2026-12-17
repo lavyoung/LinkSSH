@@ -45,8 +45,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 /**
@@ -184,10 +184,7 @@ class SshSessionConfigurationTest {
             try (var context = new AnnotationConfigApplicationContext()) {
                 context.getEnvironment().setActiveProfiles("local-windows");
                 var hosts = mock(HostManagement.class);
-                when(hosts.findById(target.hostId())).thenReturn(Optional.of(new HostManagement.Details(
-                    target.hostId(), "Loopback Host", target.hostname(), target.port(), target.username(),
-                    target.credentialReference(), target.expectedHostKeyFingerprint()
-                )));
+                when(hosts.prepareConnection(target.hostId())).thenReturn(Optional.of(new HostManagement.Ready(target)));
                 context.registerBean(HostManagement.class, () -> hosts);
                 context.registerBean(SshCredentialResolverPort.class, () -> resolver);
                 context.register(SshSessionConfiguration.class);

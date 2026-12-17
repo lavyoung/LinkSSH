@@ -3,16 +3,17 @@ package com.lavyoung.ai.linkssh.host.internal.infrastructure.persistence.sqlite;
 import com.lavyoung.ai.linkssh.host.CredentialReference;
 import com.lavyoung.ai.linkssh.host.HostId;
 import com.lavyoung.ai.linkssh.host.SshConnectionTarget;
+import com.lavyoung.ai.linkssh.host.SshEndpoint;
 import com.lavyoung.ai.linkssh.host.SshHostKeyFingerprint;
 import com.lavyoung.ai.linkssh.host.internal.domain.Host;
+import com.lavyoung.ai.linkssh.host.internal.domain.HostKeyTrust;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.sqlite.SQLiteDataSource;
 import org.springframework.dao.DataAccessException;
+import org.sqlite.SQLiteDataSource;
 
-import javax.sql.DataSource;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -21,6 +22,7 @@ import java.sql.Statement;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import javax.sql.DataSource;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -94,7 +96,7 @@ class SQLiteHostRepositoryTest {
                         "server.example.com",
                         22,
                         "deploy",
-                        host.connectionTarget().credentialReference(),
+                        host.connectionTargetIfReady().orElseThrow().credentialReference(),
                         FINGERPRINT
                 )
         );
@@ -110,14 +112,12 @@ class SQLiteHostRepositoryTest {
                 "SHA256:ZbCdEf0123456789012345678901234567890123456"
         );
 
-        host.updateConfiguration(
-                "Database Server",
-                "database.example.com",
-                2222,
-                "database-admin",
-                updatedCredentialReference,
-                updatedFingerprint
-        );
+        var endpoint = new SshEndpoint("database.example.com", 2222, "database-admin");
+        host.updateConfiguration("Database Server", endpoint);
+        host.associateCredential(updatedCredentialReference);
+        host.trustHostKey(HostKeyTrust.confirmedFor(
+            endpoint, "ssh-ed25519", updatedFingerprint
+        ));
         repository.save(host);
 
         Host restoredHost = repository.findById(host.id()).orElseThrow();
@@ -201,9 +201,8 @@ class SQLiteHostRepositoryTest {
     @Test
     void shouldDeleteOnlySelectedHostAndKeepOtherHostWithSharedCredential() throws SQLException {
         Host first = createHost("First Server");
-        var target = first.connectionTarget();
-        Host second = Host.create("Second Server", target.hostname(), target.port(), target.username(),
-            target.credentialReference(), target.expectedHostKeyFingerprint());
+        var target = first.connectionTargetIfReady().orElseThrow();
+        Host second = Host.reconstitute(com.lavyoung.ai.linkssh.host.HostId.newId(), "Second Server", new SshEndpoint(target.hostname(), target.port(), target.username()), target.credentialReference(), HostKeyTrust.confirmedFor(new SshEndpoint(target.hostname(), target.port(), target.username()), "ssh-ed25519", target.expectedHostKeyFingerprint()));
         repository.save(first);
         repository.save(second);
 
@@ -212,7 +211,7 @@ class SQLiteHostRepositoryTest {
         assertFalse(repository.deleteById(first.id()));
         assertEquals(1, countHostRows());
         assertEquals(target.credentialReference(),
-            repository.findById(second.id()).orElseThrow().connectionTarget().credentialReference());
+            repository.findById(second.id()).orElseThrow().connectionTargetIfReady().orElseThrow().credentialReference());
         assertTrue(new SQLiteHostRepository(dataSource).findById(first.id()).isEmpty());
     }
 
@@ -258,15 +257,36 @@ class SQLiteHostRepositoryTest {
         assertTrue(repository.findById(host.id()).isEmpty());
     }
 
+    @Test
+    void shouldPersistOfflineConfigurationAndInvalidateTrustOnAddressChange() {
+        var endpoint = new SshEndpoint("offline.invalid", 22, "deploy");
+        Host host = Host.create("Offline", endpoint);
+        repository.save(host);
+        Host restored = repository.findById(host.id()).orElseThrow();
+        assertEquals(endpoint, restored.endpoint());
+        org.junit.jupiter.api.Assertions.assertTrue(restored.credentialReference().isEmpty());
+        org.junit.jupiter.api.Assertions.assertTrue(restored.hostKeyTrust().isEmpty());
+        restored.trustHostKey(HostKeyTrust.confirmedFor(
+            endpoint, "ssh-ed25519", FINGERPRINT));
+        repository.save(restored);
+        Host trusted = repository.findById(host.id()).orElseThrow();
+        assertEquals("ssh-ed25519", trusted.hostKeyTrust().orElseThrow().getKeyAlgorithm());
+        trusted.updateConfiguration("Changed", new SshEndpoint("other.invalid", 22, "deploy"));
+        repository.save(trusted);
+        org.junit.jupiter.api.Assertions.assertTrue(repository.findById(host.id()).orElseThrow().hostKeyTrust().isEmpty());
+    }
+
+    @Test
+    void shouldRejectIncompleteTrustRowsBeforeReconstituting() {
+        for (String[] partial : new String[][] {{"ssh-ed25519", null}, {null, FINGERPRINT.value()}}) {
+            var row = new HostRow(UUID.randomUUID().toString(), "Host", "host.invalid", 22, "deploy",
+                null, partial[0], partial[1]);
+            assertThrows(IllegalArgumentException.class, row::toDomain);
+        }
+    }
+
     private Host createHost(String displayName) {
-        return Host.create(
-                displayName,
-                "server.example.com",
-                22,
-                "deploy",
-                new CredentialReference(UUID.randomUUID()),
-                FINGERPRINT
-        );
+        return Host.reconstitute(com.lavyoung.ai.linkssh.host.HostId.newId(), displayName, new SshEndpoint("server.example.com", 22, "deploy"), new CredentialReference(UUID.randomUUID()), HostKeyTrust.confirmedFor(new SshEndpoint("server.example.com", 22, "deploy"), "ssh-ed25519", FINGERPRINT));
     }
 
     private Host findById(List<Host> hosts, HostId hostId) {
@@ -304,7 +324,7 @@ class SQLiteHostRepositoryTest {
             CredentialReference expectedCredentialReference,
             SshHostKeyFingerprint expectedFingerprint
     ) {
-        SshConnectionTarget target = host.connectionTarget();
+        SshConnectionTarget target = host.connectionTargetIfReady().orElseThrow();
 
         assertAll(
                 () -> assertEquals(expectedHostId, host.id()),

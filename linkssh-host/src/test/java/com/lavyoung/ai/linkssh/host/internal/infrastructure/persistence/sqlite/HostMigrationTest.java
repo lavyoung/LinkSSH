@@ -42,8 +42,9 @@ class HostMigrationTest {
                 port,
                 username,
                 credential_reference,
+                host_key_algorithm,
                 host_key_fingerprint
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, 'ssh-ed25519', ?)
             """;
 
     @TempDir
@@ -86,6 +87,7 @@ class HostMigrationTest {
                         "port",
                         "username",
                         "credential_reference",
+                        "host_key_algorithm",
                         "host_key_fingerprint"
                 ),
                 columns
@@ -238,6 +240,24 @@ class HostMigrationTest {
             statement.setString(7, FINGERPRINT);
 
             assertThrows(SQLException.class, statement::executeUpdate);
+        }
+    }
+
+    @Test
+    void shouldAllowOfflineRowsButRejectPartialTrustAtDatabaseBoundary() throws SQLException {
+        String url = databaseUrl("offline-and-trust.db");
+        migrate(url);
+        try (Connection connection = DriverManager.getConnection(url);
+             Statement statement = connection.createStatement()) {
+            String id = UUID.randomUUID().toString();
+            statement.executeUpdate("INSERT INTO hosts (id, display_name, hostname, port, username) VALUES ('"
+                + id + "', 'Offline', 'offline.invalid', 22, 'deploy')");
+            assertThrows(SQLException.class, () -> statement.executeUpdate(
+                "UPDATE hosts SET host_key_algorithm = 'ssh-ed25519' WHERE id = '" + id + "'"));
+            assertThrows(SQLException.class, () -> statement.executeUpdate(
+                "UPDATE hosts SET host_key_fingerprint = '" + FINGERPRINT + "' WHERE id = '" + id + "'"));
+            statement.executeUpdate("UPDATE hosts SET host_key_algorithm = 'ssh-ed25519', "
+                + "host_key_fingerprint = '" + FINGERPRINT + "' WHERE id = '" + id + "'");
         }
     }
 

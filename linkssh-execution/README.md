@@ -33,13 +33,15 @@ com.lavyoung.ai.linkssh.execution
 
 - `SshSessionId`：一次独立 SSH 会话的稳定标识
 - `SshSessionStatus`：连接、断开和失败等会话生命周期状态
-- `SshConnectionResult`：互斥表达连接成功或失败的密封结果
+- `SshConnectionResult`：互斥表达连接成功、失败或仍需配置的密封结果
 - `SshConnectionFailure`：隔离底层客户端异常的稳定失败分类
 - `SshSessionManagement`：连接、断开与状态查询公开应用门面，ConnectCommand 仅包含
   主机及会话标识和正数超时，主机不存在返回空结果，不发起网络连接
 
-`SshSessionApplicationService` 使用 HostManagement 的公开查询结果构造连接目标，
-然后委托内部 SshSessionPort，不访问 Host internal，不以数据库事务包裹网络等待。
+`SshSessionApplicationService` 调用 HostManagement.prepareConnection；Ready 才委托
+内部 SshSessionPort，Pending 返回 ConfigurationRequired 及缺失条件，不发起网络
+连接、不解析凭据、不注册会话。主机不存在仍返回空结果。服务不访问 Host internal，
+不从列表/详情 DTO 拼装连接目标，不以数据库事务包裹网络等待。
 服务的纯依赖构造器由 Lombok 生成，NonNull 保留必需依赖校验。30 个命令、应用及
 装配专项测试通过；公开门面已在真实回环 SSH 测试中完成认证，测试的 Host 查询与
 凭据解析器为替身，不代表持久化和平台密钥链到 SSH 的全链路已经验收。

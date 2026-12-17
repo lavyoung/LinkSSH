@@ -21,8 +21,8 @@ test("主机列表请求、选择与失败恢复", async (t) => {
             hostname,
             port: 22,
             username: "operator",
-            credentialReference: "reference-only",
-            expectedHostKeyFingerprint: "fingerprint-only",
+            credentialConfigured: false,
+            hostKeyTrusted: false,
         });
         const respond = (hosts) => {
             globalThis.fetch = async () => Response.json(hosts);

@@ -1,258 +1,113 @@
 package com.lavyoung.ai.linkssh.host.internal.domain;
 
-import com.lavyoung.ai.linkssh.host.CredentialReference;
-import com.lavyoung.ai.linkssh.host.HostId;
-import com.lavyoung.ai.linkssh.host.SshConnectionTarget;
-import com.lavyoung.ai.linkssh.host.SshHostKeyFingerprint;
+import com.lavyoung.ai.linkssh.host.*;
 import org.junit.jupiter.api.Test;
 
-import java.util.UUID;
+import static org.junit.jupiter.api.Assertions.*;
 
-import static org.junit.jupiter.api.Assertions.assertAll;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-
-/**
- * 验证 {@link Host} 的身份、状态变更和失败原子性。
- *
- * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
- * @since 0.1.0
- */
+/** 验证离线配置、独立凭据关联、信任归属及编辑失败原子性。 */
 class HostTest {
-
-    private static final SshHostKeyFingerprint FINGERPRINT = new SshHostKeyFingerprint(
-            "SHA256:AbCdEf0123456789012345678901234567890123456"
-    );
-
-    private final CredentialReference credentialReference =
-            new CredentialReference(UUID.randomUUID());
+    private final SshEndpoint endpoint = new SshEndpoint("server.example.com", 22, "deploy");
+    private final SshHostKeyFingerprint fingerprint = new SshHostKeyFingerprint("SHA256:" + "A".repeat(43));
+    private final CredentialReference reference = new CredentialReference(java.util.UUID.randomUUID());
 
     @Test
-    void shouldCreateHostWithStableIdentityAndNormalizedValues() {
-        Host host = Host.create(
-                "  Production Server  ",
-                "  server.example.com  ",
-                22,
-                "  deploy  ",
-                credentialReference,
-                FINGERPRINT
-        );
-
-        assertAll(
-                () -> assertNotNull(host.id()),
-                () -> assertEquals("Production Server", host.displayName().value()),
-                () -> assertSame(host.id(), host.connectionTarget().hostId()),
-                () -> assertEquals("server.example.com", host.connectionTarget().hostname()),
-                () -> assertEquals(22, host.connectionTarget().port()),
-                () -> assertEquals("deploy", host.connectionTarget().username()),
-                () -> assertSame(
-                        credentialReference,
-                        host.connectionTarget().credentialReference()
-                ),
-                () -> assertSame(
-                        FINGERPRINT,
-                        host.connectionTarget().expectedHostKeyFingerprint()
-                )
-        );
+    void shouldCreateOfflineWithoutGrantingTrustOrCredential() {
+        Host host = Host.create("  开发主机  ", endpoint);
+        assertEquals("开发主机", host.displayName().value());
+        assertNotNull(host.id());
+        assertTrue(host.credentialReference().isEmpty());
+        assertTrue(host.hostKeyTrust().isEmpty());
+        assertTrue(host.connectionTargetIfReady().isEmpty());
     }
 
     @Test
-    void shouldReconstituteExistingHostWithoutChangingIdentity() {
-        HostId hostId = HostId.newId();
-
-        Host host = Host.reconstitute(
-                hostId,
-                "Production Server",
-                "server.example.com",
-                22,
-                "deploy",
-                credentialReference,
-                FINGERPRINT
-        );
-
-        assertSame(hostId, host.id());
-        assertSame(hostId, host.connectionTarget().hostId());
+    void shouldRequireBothCredentialAndTrustBeforeProducingTarget() {
+        Host host = Host.create("Host", endpoint);
+        host.associateCredential(reference);
+        assertTrue(host.connectionTargetIfReady().isEmpty());
+        host.trustHostKey(trust(endpoint));
+        var target = host.connectionTargetIfReady().orElseThrow();
+        assertEquals(host.id(), target.hostId());
+        assertEquals(reference, target.credentialReference());
+        assertEquals(fingerprint, target.expectedHostKeyFingerprint());
+        host.removeCredentialAssociation();
+        assertTrue(host.connectionTargetIfReady().isEmpty());
+        assertTrue(host.hostKeyTrust().isPresent());
+        host.associateCredential(reference);
+        host.clearHostKeyTrust();
+        assertTrue(host.connectionTargetIfReady().isEmpty());
+        assertTrue(host.credentialReference().isPresent());
     }
 
     @Test
-    void shouldRenameHostWithoutChangingIdentityOrConnection() {
-        Host host = createHost();
-        HostId originalId = host.id();
-        SshConnectionTarget originalTarget = host.connectionTarget();
-
-        host.rename("  Database Server  ");
-
-        assertAll(
-                () -> assertSame(originalId, host.id()),
-                () -> assertEquals("Database Server", host.displayName().value()),
-                () -> assertSame(originalTarget, host.connectionTarget())
-        );
+    void shouldPreserveTrustForNameAndUsernameChanges() {
+        Host host = complete();
+        var trusted = host.hostKeyTrust().orElseThrow();
+        host.updateConfiguration("新名称", new SshEndpoint(" server.example.com ", 22, "root"));
+        assertSame(trusted, host.hostKeyTrust().orElseThrow());
+        assertEquals("root", host.connectionTargetIfReady().orElseThrow().username());
+        assertEquals(reference, host.credentialReference().orElseThrow());
     }
 
     @Test
-    void shouldKeepDisplayNameWhenRenameIsRejected() {
-        Host host = createHost();
-        HostDisplayName originalName = host.displayName();
-
-        assertThrows(IllegalArgumentException.class, () -> host.rename("  "));
-
-        assertSame(originalName, host.displayName());
+    void shouldClearTrustOnAddressOrPortChangeWithoutChangingIdentity() {
+        for (var changed : new SshEndpoint[] {
+            new SshEndpoint("other.example.com", 22, "deploy"),
+            new SshEndpoint("server.example.com", 2222, "deploy")
+        }) {
+            Host host = complete();
+            var id = host.id();
+            host.updateConfiguration("Changed", changed);
+            assertEquals(id, host.id());
+            assertTrue(host.hostKeyTrust().isEmpty());
+            assertTrue(host.connectionTargetIfReady().isEmpty());
+            assertEquals(reference, host.credentialReference().orElseThrow());
+        }
     }
 
     @Test
-    void shouldChangeConnectionWithoutChangingHostIdentity() {
-        Host host = createHost();
-        HostId originalId = host.id();
-        CredentialReference newCredentialReference =
-                new CredentialReference(UUID.randomUUID());
-        SshHostKeyFingerprint newFingerprint = new SshHostKeyFingerprint(
-                "SHA256:ZbCdEf0123456789012345678901234567890123456"
-        );
-
-        host.changeConnection(
-                "database.example.com",
-                2222,
-                "database-admin",
-                newCredentialReference,
-                newFingerprint
-        );
-
-        assertAll(
-                () -> assertSame(originalId, host.id()),
-                () -> assertSame(originalId, host.connectionTarget().hostId()),
-                () -> assertEquals("database.example.com", host.connectionTarget().hostname()),
-                () -> assertEquals(2222, host.connectionTarget().port()),
-                () -> assertEquals("database-admin", host.connectionTarget().username()),
-                () -> assertSame(
-                        newCredentialReference,
-                        host.connectionTarget().credentialReference()
-                ),
-                () -> assertSame(
-                        newFingerprint,
-                        host.connectionTarget().expectedHostKeyFingerprint()
-                )
-        );
+    void shouldRejectForeignTrustAndPreserveExistingState() {
+        Host host = complete();
+        var original = host.hostKeyTrust();
+        assertThrows(IllegalArgumentException.class,
+            () -> host.trustHostKey(trust(new SshEndpoint("other.example.com", 22, "root"))));
+        assertEquals(original, host.hostKeyTrust());
+        assertThrows(IllegalArgumentException.class,
+            () -> Host.reconstitute(host.id(), "Bad", endpoint, reference,
+                trust(new SshEndpoint("other.example.com", 22, "root"))));
     }
 
     @Test
-    void shouldKeepConnectionWhenChangeIsRejected() {
-        Host host = createHost();
-        SshConnectionTarget originalTarget = host.connectionTarget();
-
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> host.changeConnection(
-                        "database.example.com",
-                        0,
-                        "database-admin",
-                        credentialReference,
-                        FINGERPRINT
-                )
-        );
-
-        assertSame(originalTarget, host.connectionTarget());
+    void shouldRejectInvalidEditAtomicallyAndRejectNullAssociations() {
+        Host host = complete();
+        var original = host.connectionTargetIfReady();
+        assertThrows(IllegalArgumentException.class,
+            () -> host.updateConfiguration(" ", new SshEndpoint("other.example.com", 22, "root")));
+        assertThrows(NullPointerException.class, () -> host.updateConfiguration("Changed", null));
+        assertThrows(NullPointerException.class, () -> host.associateCredential(null));
+        assertThrows(NullPointerException.class, () -> host.trustHostKey(null));
+        assertEquals("Host", host.displayName().value());
+        assertEquals(original, host.connectionTargetIfReady());
     }
 
     @Test
-    void shouldUpdateConfigurationAtomically() {
-        Host host = createHost();
-        HostId originalId = host.id();
-        CredentialReference newCredentialReference =
-                new CredentialReference(UUID.randomUUID());
-        SshHostKeyFingerprint newFingerprint = new SshHostKeyFingerprint(
-                "SHA256:ZbCdEf0123456789012345678901234567890123456"
-        );
-
-        host.updateConfiguration(
-                "  Database Server  ",
-                "  database.example.com  ",
-                2222,
-                "  database-admin  ",
-                newCredentialReference,
-                newFingerprint
-        );
-
-        assertAll(
-                () -> assertSame(originalId, host.id()),
-                () -> assertEquals("Database Server", host.displayName().value()),
-                () -> assertSame(originalId, host.connectionTarget().hostId()),
-                () -> assertEquals("database.example.com", host.connectionTarget().hostname()),
-                () -> assertEquals(2222, host.connectionTarget().port()),
-                () -> assertEquals("database-admin", host.connectionTarget().username()),
-                () -> assertSame(
-                        newCredentialReference,
-                        host.connectionTarget().credentialReference()
-                ),
-                () -> assertSame(
-                        newFingerprint,
-                        host.connectionTarget().expectedHostKeyFingerprint()
-                )
-        );
+    void shouldReconstituteAndCompareByStableIdentity() {
+        var id = HostId.newId();
+        var first = Host.reconstitute(id, "First", endpoint, null, null);
+        var second = Host.reconstitute(id, "Second", endpoint, reference, trust(endpoint));
+        assertEquals(first, second);
+        assertEquals(first.hashCode(), second.hashCode());
+        assertNotEquals(first, Host.create("First", endpoint));
+        assertNotEquals(first, null);
+        assertNotEquals(first, "host");
     }
 
-    @Test
-    void shouldKeepEntireConfigurationWhenAtomicUpdateIsRejected() {
-        Host host = createHost();
-        HostDisplayName originalDisplayName = host.displayName();
-        SshConnectionTarget originalTarget = host.connectionTarget();
-
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> host.updateConfiguration(
-                        "Database Server",
-                        "database.example.com",
-                        0,
-                        "database-admin",
-                        credentialReference,
-                        FINGERPRINT
-                )
-        );
-
-        assertAll(
-                () -> assertSame(originalDisplayName, host.displayName()),
-                () -> assertSame(originalTarget, host.connectionTarget())
-        );
+    private HostKeyTrust trust(SshEndpoint target) {
+        return HostKeyTrust.confirmedFor(target, "ssh-ed25519", fingerprint);
     }
 
-    @Test
-    void shouldCompareHostsByIdentity() {
-        HostId sharedId = HostId.newId();
-        Host first = reconstitute(sharedId, "First Name");
-        Host second = reconstitute(sharedId, "Second Name");
-        Host different = createHost();
-
-        assertAll(
-                () -> assertEquals(first, second),
-                () -> assertEquals(first.hashCode(), second.hashCode()),
-                () -> assertNotEquals(first, different),
-                () -> assertNotEquals(first, null),
-                () -> assertNotEquals(first, "not a host")
-        );
-    }
-
-    private Host createHost() {
-        return Host.create(
-                "Production Server",
-                "server.example.com",
-                22,
-                "deploy",
-                credentialReference,
-                FINGERPRINT
-        );
-    }
-
-    private Host reconstitute(HostId hostId, String displayName) {
-        return Host.reconstitute(
-                hostId,
-                displayName,
-                "server.example.com",
-                22,
-                "deploy",
-                credentialReference,
-                FINGERPRINT
-        );
+    private Host complete() {
+        return Host.reconstitute(HostId.newId(), "Host", endpoint, reference, trust(endpoint));
     }
 }

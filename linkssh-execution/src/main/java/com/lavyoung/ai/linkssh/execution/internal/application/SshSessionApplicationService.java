@@ -6,7 +6,6 @@ import com.lavyoung.ai.linkssh.execution.SshSessionManagement;
 import com.lavyoung.ai.linkssh.execution.SshSessionStatus;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshSessionPort;
 import com.lavyoung.ai.linkssh.host.HostManagement;
-import com.lavyoung.ai.linkssh.host.SshConnectionTarget;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 
@@ -47,22 +46,13 @@ public final class SshSessionApplicationService implements SshSessionManagement 
     public Optional<SshConnectionResult> connect(ConnectCommand command) {
         Objects.requireNonNull(command, "Connect command must not be null");
 
-        return hostManagement.findById(command.hostId())
-            .map(details -> {
-                SshConnectionTarget target = new SshConnectionTarget(
-                    details.hostId(),
-                    details.hostname(),
-                    details.port(),
-                    details.username(),
-                    details.credentialReference(),
-                    details.expectedHostKeyFingerprint()
+        return hostManagement.prepareConnection(command.hostId())
+            .map(preparation -> switch (preparation) {
+                case HostManagement.Pending pending -> new SshConnectionResult.ConfigurationRequired(
+                    command.sessionId(), pending.credentialRequired(), pending.hostKeyTrustRequired()
                 );
-
-                return sessionPort.connect(
-                    command.sessionId(),
-                    target,
-                    command.connectTimeout(),
-                    command.authenticationTimeout()
+                case HostManagement.Ready ready -> sessionPort.connect(
+                    command.sessionId(), ready.target(), command.connectTimeout(), command.authenticationTimeout()
                 );
             });
     }

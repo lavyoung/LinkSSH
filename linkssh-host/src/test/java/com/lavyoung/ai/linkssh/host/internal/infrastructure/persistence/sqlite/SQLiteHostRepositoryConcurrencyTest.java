@@ -1,8 +1,10 @@
 package com.lavyoung.ai.linkssh.host.internal.infrastructure.persistence.sqlite;
 
 import com.lavyoung.ai.linkssh.host.CredentialReference;
+import com.lavyoung.ai.linkssh.host.SshEndpoint;
 import com.lavyoung.ai.linkssh.host.SshHostKeyFingerprint;
 import com.lavyoung.ai.linkssh.host.internal.domain.Host;
+import com.lavyoung.ai.linkssh.host.internal.domain.HostKeyTrust;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -147,14 +149,7 @@ class SQLiteHostRepositoryConcurrencyTest {
     }
 
     private Host createHost(String displayName) {
-        return Host.create(
-            displayName,
-            "server.example.com",
-            22,
-            "deploy",
-            new CredentialReference(UUID.randomUUID()),
-            FINGERPRINT
-        );
+        return Host.reconstitute(com.lavyoung.ai.linkssh.host.HostId.newId(), displayName, new SshEndpoint("server.example.com", 22, "deploy"), new CredentialReference(UUID.randomUUID()), HostKeyTrust.confirmedFor(new SshEndpoint("server.example.com", 22, "deploy"), "ssh-ed25519", FINGERPRINT));
     }
 
     private String databaseUrl(String fileName) {

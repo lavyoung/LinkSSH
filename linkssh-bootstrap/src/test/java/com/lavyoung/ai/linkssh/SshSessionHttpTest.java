@@ -1,8 +1,8 @@
 package com.lavyoung.ai.linkssh;
 
-import com.lavyoung.ai.linkssh.execution.SshSessionId;
 import com.lavyoung.ai.linkssh.execution.SshConnectionFailure;
 import com.lavyoung.ai.linkssh.execution.SshConnectionResult;
+import com.lavyoung.ai.linkssh.execution.SshSessionId;
 import com.lavyoung.ai.linkssh.execution.SshSessionManagement;
 import com.lavyoung.ai.linkssh.execution.SshSessionStatus;
 import com.lavyoung.ai.linkssh.host.HostManagement;
@@ -11,15 +11,15 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ComponentScan;
-import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.mock.web.MockServletContext;
 import org.springframework.http.MediaType;
-import org.mockito.ArgumentCaptor;
+import org.springframework.mock.web.MockServletContext;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.bind.annotation.RestController;
@@ -32,17 +32,17 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
-import static org.mockito.ArgumentMatchers.any;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -124,6 +124,26 @@ class SshSessionHttpTest {
         doThrow(failure).when(sessions).disconnect(sessionId, Duration.ofSeconds(5));
         var propagated = assertThrows(ServletException.class, () -> mvc.perform(delete(path())));
         assertSame(failure, propagated.getCause());
+        verifyNoInteractions(hosts);
+    }
+
+    @Test
+    void shouldReturnConfigurationRequirementsWithoutRegisteringSession() throws Exception {
+        for (boolean[] missing : new boolean[][] {{true, true}, {true, false}, {false, true}}) {
+            org.mockito.Mockito.doAnswer(invocation -> {
+                SshSessionManagement.ConnectCommand command = invocation.getArgument(0);
+                return Optional.of(new SshConnectionResult.ConfigurationRequired(
+                    command.sessionId(), missing[0], missing[1]));
+            }).when(sessions).connect(any());
+            var response = mvc.perform(post("/api/ssh-sessions").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"hostId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isConflict()).andReturn().getResponse();
+            var body = json.readTree(response.getContentAsString());
+            assertEquals("EXECUTION.CONFIGURATION_REQUIRED", body.get("code").asString());
+            assertEquals(missing[0], body.get("credentialRequired").asBoolean());
+            assertEquals(missing[1], body.get("hostKeyTrustRequired").asBoolean());
+            org.junit.jupiter.api.Assertions.assertNull(body.get("sessionId"));
+        }
         verifyNoInteractions(hosts);
     }
 

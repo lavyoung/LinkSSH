@@ -18,7 +18,6 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.net.URI;
-import java.sql.ResultSet;
 import java.time.Duration;
 import java.util.Optional;
 import java.util.UUID;
@@ -89,6 +88,17 @@ public class SshSessionController {
                     ));
 
             case SshConnectionResult.Failed failed -> connectFailure(failed);
+            case SshConnectionResult.ConfigurationRequired required -> {
+                ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                    HttpStatus.CONFLICT, "Host configuration requires user action before connecting."
+                );
+                problem.setTitle("SSH configuration required");
+                problem.setProperty("code", "EXECUTION.CONFIGURATION_REQUIRED");
+                problem.setProperty("credentialRequired", required.credentialRequired());
+                problem.setProperty("hostKeyTrustRequired", required.hostKeyTrustRequired());
+                yield ResponseEntity.status(HttpStatus.CONFLICT)
+                    .contentType(MediaType.APPLICATION_PROBLEM_JSON).body(problem);
+            }
         };
     }
 

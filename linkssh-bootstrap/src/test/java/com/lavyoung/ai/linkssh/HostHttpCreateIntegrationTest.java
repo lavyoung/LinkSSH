@@ -1,9 +1,8 @@
 package com.lavyoung.ai.linkssh;
 
-import com.lavyoung.ai.linkssh.host.CredentialReference;
 import com.lavyoung.ai.linkssh.host.HostId;
 import com.lavyoung.ai.linkssh.host.HostManagement;
-import com.lavyoung.ai.linkssh.host.SshHostKeyFingerprint;
+import com.lavyoung.ai.linkssh.host.SshEndpoint;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -88,11 +87,11 @@ class HostHttpCreateIntegrationTest {
 
         var stored = hosts.findById(hostId).orElseThrow();
         assertThat(stored.displayName()).isEqualTo("测试服务器");
-        assertThat(stored.hostname()).isEqualTo("server.example.com");
-        assertThat(stored.username()).isEqualTo("deploy");
-        assertThat(stored.port()).isEqualTo(2222);
-        assertThat(stored.credentialReference().value().toString()).isEqualTo(request.get("credentialReference"));
-        assertThat(stored.expectedHostKeyFingerprint().value()).isEqualTo(FINGERPRINT);
+        assertThat(stored.endpoint().hostname()).isEqualTo("server.example.com");
+        assertThat(stored.endpoint().username()).isEqualTo("deploy");
+        assertThat(stored.endpoint().port()).isEqualTo(2222);
+        assertThat(stored.credentialConfigured()).isFalse();
+        assertThat(stored.hostKeyTrusted()).isFalse();
 
         var detail = get(location);
         assertThat(detail.statusCode()).isEqualTo(200);
@@ -134,6 +133,23 @@ class HostHttpCreateIntegrationTest {
         assertThat(hosts.findAll()).isEmpty();
     }
 
+    @Test
+    void shouldNotGrantTrustOrAssociateCredentialsFromExtraConfigurationFields() throws Exception {
+        var request = validRequest();
+        request.put("credentialReference", UUID.randomUUID().toString());
+        request.put("expectedHostKeyFingerprint", FINGERPRINT);
+        var response = post(json.writeValueAsString(request));
+        // 额外字段可被协议层拒绝或忽略，但绝不能改变安全状态。
+        if (response.statusCode() == 201) {
+            var id = new HostId(UUID.fromString(json.readTree(response.body()).get("hostId").asString()));
+            assertThat(hosts.findById(id).orElseThrow().credentialConfigured()).isFalse();
+            assertThat(hosts.findById(id).orElseThrow().hostKeyTrusted()).isFalse();
+        } else {
+            assertThat(response.statusCode()).isEqualTo(400);
+            assertThat(hosts.findAll()).isEmpty();
+        }
+    }
+
     private static Stream<Arguments> invalidFields() {
         return Stream.of(
             Arguments.of("displayName", ""), Arguments.of("displayName", "   "),
@@ -141,17 +157,12 @@ class HostHttpCreateIntegrationTest {
             Arguments.of("hostname", "   "), Arguments.of("hostname", null),
             Arguments.of("username", "   "), Arguments.of("username", null),
             Arguments.of("port", 0), Arguments.of("port", -1), Arguments.of("port", 65536),
-            Arguments.of("port", null), Arguments.of("port", "invalid-port"),
-            Arguments.of("credentialReference", null), Arguments.of("credentialReference", "not-a-uuid"),
-            Arguments.of("expectedHostKeyFingerprint", null), Arguments.of("expectedHostKeyFingerprint", ""),
-            Arguments.of("expectedHostKeyFingerprint", "SHA256:invalid"),
-            Arguments.of("expectedHostKeyFingerprint", "MD5:00:11")
+            Arguments.of("port", null), Arguments.of("port", "invalid-port")
         );
     }
 
     private static Stream<String> requiredFields() {
-        return Stream.of("displayName", "hostname", "port", "username", "credentialReference",
-            "expectedHostKeyFingerprint");
+        return Stream.of("displayName", "hostname", "port", "username");
     }
 
     private Map<String, Object> validRequest() {
@@ -160,14 +171,11 @@ class HostHttpCreateIntegrationTest {
         request.put("hostname", "  server.example.com  ");
         request.put("port", 2222);
         request.put("username", "  deploy  ");
-        request.put("credentialReference", UUID.randomUUID().toString());
-        request.put("expectedHostKeyFingerprint", FINGERPRINT);
         return request;
     }
 
     private HostId seedExistingHost() {
-        return hosts.create(new HostManagement.CreateCommand("Existing Host", "existing.example.com", 22,
-            "deploy", new CredentialReference(UUID.randomUUID()), new SshHostKeyFingerprint(FINGERPRINT)));
+        return hosts.create(new HostManagement.CreateCommand("Existing Host", new SshEndpoint("existing.example.com", 22, "deploy")));
     }
 
     private HttpResponse<String> post(String body) throws Exception {

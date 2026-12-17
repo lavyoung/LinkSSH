@@ -3,7 +3,7 @@ import {requestJson, requestVoid} from "../../app/api/request";
 /**
  * 主机查询接口返回的数据。
  *
- * 对应后端 HostResponse，凭据只包含引用。
+ * 对应后端 HostResponse，仅返回配置与准备状态。
  */
 export interface HostResponse {
     /** 主机配置 UUID。 */
@@ -21,11 +21,11 @@ export interface HostResponse {
     /** SSH 登录用户名。 */
     username: string;
 
-    /** 凭据存储中的 UUID 引用。 */
-    credentialReference: string;
+    /** 是否已关联凭据，不表示存储当前可用。 */
+    credentialConfigured: boolean;
 
-    /** 已确认的主机公钥指纹。 */
-    expectedHostKeyFingerprint: string;
+    /** 是否已确认服务器身份。 */
+    hostKeyTrusted: boolean;
 }
 
 /**
@@ -39,8 +39,6 @@ export type HostConfigurationRequest = Pick<
     | "hostname"
     | "port"
     | "username"
-    | "credentialReference"
-    | "expectedHostKeyFingerprint"
 >;
 
 /** 创建主机成功后的响应。 */

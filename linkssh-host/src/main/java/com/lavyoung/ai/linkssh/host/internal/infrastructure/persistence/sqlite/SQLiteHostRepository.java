@@ -34,6 +34,7 @@ public class SQLiteHostRepository implements HostRepository {
             port,
             username,
             credential_reference,
+            host_key_algorithm,
             host_key_fingerprint
         ) VALUES (
             :id,
@@ -42,6 +43,7 @@ public class SQLiteHostRepository implements HostRepository {
             :port,
             :username,
             :credentialReference,
+            :hostKeyAlgorithm,
             :hostKeyFingerprint
         )
         ON CONFLICT (id) DO UPDATE SET
@@ -50,6 +52,7 @@ public class SQLiteHostRepository implements HostRepository {
             port = excluded.port,
             username = excluded.username,
             credential_reference = excluded.credential_reference,
+            host_key_algorithm = excluded.host_key_algorithm,
             host_key_fingerprint = excluded.host_key_fingerprint
         """;
 
@@ -66,6 +69,7 @@ public class SQLiteHostRepository implements HostRepository {
             port,
             username,
             credential_reference,
+            host_key_algorithm,
             host_key_fingerprint
         FROM hosts
         WHERE id = :id
@@ -79,6 +83,7 @@ public class SQLiteHostRepository implements HostRepository {
             port,
             username,
             credential_reference,
+            host_key_algorithm,
             host_key_fingerprint
         FROM hosts
         """;

@@ -13,7 +13,7 @@ import java.util.Objects;
  * @since 0.1.0
  */
 public sealed interface SshConnectionResult permits SshConnectionResult.Connected,
-    SshConnectionResult.Failed {
+    SshConnectionResult.Failed, SshConnectionResult.ConfigurationRequired {
 
     /**
      * 返回本次连接对应的会话标识。
@@ -53,6 +53,30 @@ public sealed interface SshConnectionResult permits SshConnectionResult.Connecte
         public Failed {
             Objects.requireNonNull(sessionId, "SSH session id must not be null");
             Objects.requireNonNull(failure, "SSH connection failure must not be null");
+        }
+    }
+
+    /**
+     * 表示主机配置仍需用户完成，尚未尝试网络连接。
+     *
+     * @param sessionId            本次请求标识，不表示已注册会话
+     * @param credentialRequired   是否需要关联凭据
+     * @param hostKeyTrustRequired 是否需要确认服务器身份
+     */
+    record ConfigurationRequired(SshSessionId sessionId,
+                                 boolean credentialRequired,
+                                 boolean hostKeyTrustRequired) implements SshConnectionResult {
+        /**
+         * 创建待配置结果。
+         *
+         * @throws NullPointerException     当请求标识为空时抛出
+         * @throws IllegalArgumentException 当没有缺失条件时抛出
+         */
+        public ConfigurationRequired {
+            Objects.requireNonNull(sessionId, "SSH session id must not be null");
+            if (!credentialRequired && !hostKeyTrustRequired) {
+                throw new IllegalArgumentException("Missing connection requirement expected");
+            }
         }
     }
 }

@@ -1,5 +1,9 @@
 # LinkSSH Host
 
+> ADR-0009 离线配置适配已完成，真实 SQLite 与全仓构建验证通过。当前未发布基线
+> 按用户要求直接重写 V1；已执行旧 V1 的开发库需显式重建或切换全新目录。
+> 不提供旧接口或旧指纹兼容，不自动删除数据库或凭据。
+
 `linkssh-host` 是主机管理限界上下文，负责保存主机身份、SSH 连接配置、凭据引用
 和已经确认的主机公钥指纹。它不建立或持有 SSH 会话，也不保存密码、私钥正文和
 瞬时连接状态。
@@ -8,13 +12,19 @@
 
 模块根包 `com.lavyoung.ai.linkssh.host` 是 Spring Modulith 的公开 API 面：
 
-- 身份和值类型：`HostId`、`CredentialReference`、`SshHostKeyFingerprint`
+- 身份和值类型：`HostId`、`CredentialReference`、`SshHostKeyFingerprint`、`SshEndpoint`
 - 跨上下文连接契约：`SshConnectionTarget`
 - 主机管理门面：`HostManagement`
   - `HostManagement.CreateCommand`
   - `HostManagement.UpdateCommand`
   - `HostManagement.Details`
-  - 创建、修改、删除、单查和列表操作
+  - `HostManagement.ConnectionPreparation`、`Ready`、`Pending`
+  - 创建、修改、删除、单查、列表和连接准备查询
+
+普通创建与更新只接收名称和 `SshEndpoint`，不关联凭据或直接授予服务器信任。
+详情只包含配置和派生准备状态；连接用例通过 `prepareConnection` 查询同一配置
+快照的完整目标或缺少条件，主机不存在返回空结果。准备齐备不等于服务器可达、
+凭据存储可用或认证成功。`HostKeyTrust` 保持在 Host 内部领域边界。
 
 其他模块和入站适配器只能依赖这些公开类型，不得访问 `internal`。
 
@@ -24,11 +34,12 @@
 com.lavyoung.ai.linkssh.host
 ├─ HostManagement
 ├─ HostId、CredentialReference
-├─ SshHostKeyFingerprint、SshConnectionTarget
+├─ SshEndpoint、SshHostKeyFingerprint、SshConnectionTarget
 └─ internal
    ├─ domain
    │  ├─ Host
-   │  └─ HostDisplayName
+   │  ├─ HostDisplayName
+   │  └─ HostKeyTrust
    ├─ application
    │  ├─ HostApplicationService
    │  └─ port
@@ -57,7 +68,7 @@ com.lavyoung.ai.linkssh.host
 ```
 
 - Application 只编排用例，不承载主机名称、端口或身份等核心规则。
-- 创建、修改、删除、单查和列表围绕同一 Host 聚合与 Repository 边界，由一个内聚的
+- 创建、修改、删除、单查、列表及连接准备围绕同一 Host 聚合与 Repository 边界，由一个内聚的
   `HostApplicationService` 实现；出现独立事务、数据源或安全策略后再拆分。
 - Domain 不依赖 Spring、SQLite、JDBC、SSH SDK 或 HTTP 类型。
 - Infrastructure 负责数据库映射，不向内层泄漏数据库记录或驱动异常。

@@ -3,6 +3,7 @@ package com.lavyoung.ai.linkssh;
 import com.lavyoung.ai.linkssh.host.CredentialReference;
 import com.lavyoung.ai.linkssh.host.HostId;
 import com.lavyoung.ai.linkssh.host.HostManagement;
+import com.lavyoung.ai.linkssh.host.SshEndpoint;
 import com.lavyoung.ai.linkssh.host.SshHostKeyFingerprint;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
@@ -12,9 +13,9 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
-import javax.sql.DataSource;
 import java.nio.file.Path;
 import java.util.UUID;
+import javax.sql.DataSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -59,14 +60,7 @@ class LinkSshApplicationTest {
     void shouldLoadContextAndPersistHostThroughPublicApi() {
         CredentialReference credentialReference =
                 new CredentialReference(UUID.randomUUID());
-        HostManagement.CreateCommand command = new HostManagement.CreateCommand(
-                "Production Server",
-                "server.example.com",
-                22,
-                "deploy",
-                credentialReference,
-                FINGERPRINT
-        );
+        HostManagement.CreateCommand command = new HostManagement.CreateCommand("Production Server", new SshEndpoint("server.example.com", 22, "deploy"));
 
         HostId hostId = hostManagement.create(command);
 
@@ -77,12 +71,10 @@ class LinkSshApplicationTest {
                 .isEqualTo("1");
         assertThat(details.hostId()).isEqualTo(hostId);
         assertThat(details.displayName()).isEqualTo("Production Server");
-        assertThat(details.hostname()).isEqualTo("server.example.com");
-        assertThat(details.port()).isEqualTo(22);
-        assertThat(details.username()).isEqualTo("deploy");
-        assertThat(details.credentialReference())
-                .isEqualTo(credentialReference);
-        assertThat(details.expectedHostKeyFingerprint())
-                .isEqualTo(FINGERPRINT);
+        assertThat(details.endpoint().hostname()).isEqualTo("server.example.com");
+        assertThat(details.endpoint().port()).isEqualTo(22);
+        assertThat(details.endpoint().username()).isEqualTo("deploy");
+        assertThat(details.credentialConfigured()).isFalse();
+        assertThat(details.hostKeyTrusted()).isFalse();
     }
 }

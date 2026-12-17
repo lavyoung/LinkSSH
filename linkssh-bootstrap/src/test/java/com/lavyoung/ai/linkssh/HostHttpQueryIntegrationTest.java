@@ -1,8 +1,8 @@
 package com.lavyoung.ai.linkssh;
 
-import com.lavyoung.ai.linkssh.host.CredentialReference;
 import com.lavyoung.ai.linkssh.host.HostId;
 import com.lavyoung.ai.linkssh.host.HostManagement;
+import com.lavyoung.ai.linkssh.host.SshEndpoint;
 import com.lavyoung.ai.linkssh.host.SshHostKeyFingerprint;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -138,8 +138,7 @@ class HostHttpQueryIntegrationTest {
     }
 
     private HostId createHost(String name) {
-        return hosts.create(new HostManagement.CreateCommand(name, "server.example.com", 2222, "deploy",
-            new CredentialReference(UUID.randomUUID()), FINGERPRINT));
+        return hosts.create(new HostManagement.CreateCommand(name, new SshEndpoint("server.example.com", 2222, "deploy")));
     }
 
     private HttpResponse<String> get(String path) throws Exception {
@@ -152,13 +151,13 @@ class HostHttpQueryIntegrationTest {
         Set<String> fields = new HashSet<>();
         body.propertyNames().forEach(fields::add);
         assertThat(fields).containsExactlyInAnyOrder("hostId", "displayName", "hostname", "port", "username",
-            "credentialReference", "expectedHostKeyFingerprint");
+            "credentialConfigured", "hostKeyTrusted");
         assertThat(body.get("hostId").asString()).isEqualTo(expected.hostId().value().toString());
         assertThat(body.get("displayName").asString()).isEqualTo(expected.displayName());
-        assertThat(body.get("hostname").asString()).isEqualTo(expected.hostname());
-        assertThat(body.get("port").asInt()).isEqualTo(expected.port());
-        assertThat(body.get("username").asString()).isEqualTo(expected.username());
-        assertThat(body.get("credentialReference").asString()).isEqualTo(expected.credentialReference().value().toString());
-        assertThat(body.get("expectedHostKeyFingerprint").asString()).isEqualTo(expected.expectedHostKeyFingerprint().value());
+        assertThat(body.get("hostname").asString()).isEqualTo(expected.endpoint().hostname());
+        assertThat(body.get("port").asInt()).isEqualTo(expected.endpoint().port());
+        assertThat(body.get("username").asString()).isEqualTo(expected.endpoint().username());
+        assertThat(body.get("credentialConfigured").asBoolean()).isEqualTo(expected.credentialConfigured());
+        assertThat(body.get("hostKeyTrusted").asBoolean()).isEqualTo(expected.hostKeyTrusted());
     }
 }

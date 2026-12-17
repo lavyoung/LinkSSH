@@ -15,6 +15,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class SshConnectionResultTest {
 
     @Test
+    void shouldRejectInvalidConfigurationRequiredResult() {
+        assertThrows(NullPointerException.class,
+            () -> new SshConnectionResult.ConfigurationRequired(null, true, true));
+        assertThrows(IllegalArgumentException.class,
+            () -> new SshConnectionResult.ConfigurationRequired(SshSessionId.newId(), false, false));
+    }
+
+    @Test
     void shouldCreateConnectedResult() {
         SshSessionId sessionId = SshSessionId.newId();
 

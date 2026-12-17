@@ -5,9 +5,7 @@ import type {HostConfigurationRequest} from "./host.api";
 /** 表单基础校验失败的原因，对应国际化资源键。 */
 type ValidationError =
     | "required"
-    | "port"
-    | "credentialReference"
-    | "fingerprint";
+    | "port";
 
 /** 新增与编辑共用的表单输入及回调。 */
 interface HostConfigurationFormProps {
@@ -27,22 +25,13 @@ interface HostConfigurationFormProps {
     onCancel: () => void;
 }
 
-/** 固定字段定义，避免重复维护六套标签与输入结构。 */
+/** 固定字段定义，避免重复维护四套标签与输入结构。 */
 const FIELDS = [
     {name: "displayName", type: "text"},
     {name: "hostname", type: "text"},
     {name: "port", type: "number"},
     {name: "username", type: "text"},
-    {name: "credentialReference", type: "text"},
-    {name: "expectedHostKeyFingerprint", type: "text"},
 ] as const;
-
-/** 凭据标识使用标准的 UUID 文本格式。 */
-const UUID_PATTERN =
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** 与后端请求契约一致的 SHA-256 主机指纹格式。 */
-const FINGERPRINT_PATTERN = /^SHA256:[A-Za-z0-9+/]{43}$/;
 
 /**
  * 编辑主机配置并提交完整请求数据。
@@ -88,18 +77,12 @@ export function HostConfigurationForm({
         const hostname = read("hostname");
         const portText = read("port");
         const username = read("username");
-        const credentialReference = read("credentialReference");
-        const expectedHostKeyFingerprint = read(
-            "expectedHostKeyFingerprint",
-        );
 
         if (
             !displayName ||
             !hostname ||
             !portText ||
-            !username ||
-            !credentialReference ||
-            !expectedHostKeyFingerprint
+            !username
         ) {
             setValidationError("required");
             return;
@@ -112,16 +95,6 @@ export function HostConfigurationForm({
             return;
         }
 
-        if (!UUID_PATTERN.test(credentialReference)) {
-            setValidationError("credentialReference");
-            return;
-        }
-
-        if (!FINGERPRINT_PATTERN.test(expectedHostKeyFingerprint)) {
-            setValidationError("fingerprint");
-            return;
-        }
-
         setValidationError(undefined);
 
         onSubmit({
@@ -129,8 +102,6 @@ export function HostConfigurationForm({
             hostname,
             port,
             username,
-            credentialReference,
-            expectedHostKeyFingerprint,
         });
     }
 

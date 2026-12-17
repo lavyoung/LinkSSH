@@ -27,6 +27,19 @@
 
 Controller 只能调用业务模块公开的应用 API。
 
+## 当前配置契约
+
+ADR-0009 适配后 POST/PUT 主机请求仅含 displayName、hostname、port、username，
+普通编辑不关联凭据或设置指纹。GET 响应包含这四项、hostId 以及派生布尔状态
+credentialConfigured、hostKeyTrusted，不返回凭据 UUID 或正文。创建 201，更新
+204，查询缺失 404 的协议不变。真实 HTTP 测试已同步新契约。
+
+连接准备缺少条件时，POST /api/ssh-sessions 返回 HTTP 409 ProblemDetail：
+code=EXECUTION.CONFIGURATION_REQUIRED，包含 credentialRequired 和
+hostKeyTrustRequired。它是待用户操作状态，不是底层连接失败，不返回已注册
+会话或可信指纹。该码随本次未发布基线引入，旧客户端对未知码使用统一兜底；
+语义不复用为认证失败，后续全局错误码治理按 ADR-0007 独立推进。
+
 ## 包结构
 
 当前进入教程第 1-6 节，已实现主机列表与详情的 REST 查询适配器，路径为

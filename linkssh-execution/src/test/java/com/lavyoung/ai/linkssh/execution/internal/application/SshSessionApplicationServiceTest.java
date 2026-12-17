@@ -50,8 +50,8 @@ class SshSessionApplicationServiceTest {
     private final HostId hostId = HostId.newId();
     private final Duration connectTimeout = Duration.ofSeconds(3);
     private final Duration authenticationTimeout = Duration.ofSeconds(7);
-    private final HostManagement.Details details = new HostManagement.Details(
-        hostId, "Saved Host", "saved.example.com", 2222, "deploy",
+    private final SshConnectionTarget savedTarget = new SshConnectionTarget(
+        hostId, "saved.example.com", 2222, "deploy",
         new CredentialReference(UUID.randomUUID()),
         new SshHostKeyFingerprint("SHA256:AbCdEf0123456789012345678901234567890123456")
     );
@@ -65,21 +65,21 @@ class SshSessionApplicationServiceTest {
 
     @Test
     void shouldNotConnectWhenHostDoesNotExist() {
-        when(hosts.findById(hostId)).thenReturn(Optional.empty());
+        when(hosts.prepareConnection(hostId)).thenReturn(Optional.empty());
         assertTrue(service.connect(command()).isEmpty());
-        verify(hosts).findById(hostId);
+        verify(hosts).prepareConnection(hostId);
         verifyNoInteractions(sessions);
     }
 
     @Test
     void shouldConnectWithSavedConfigurationAndPreserveResult() {
-        when(hosts.findById(hostId)).thenReturn(Optional.of(details));
+        when(hosts.prepareConnection(hostId)).thenReturn(Optional.of(new HostManagement.Ready(savedTarget)));
         var connected = new SshConnectionResult.Connected(sessionId);
         when(sessions.connect(sessionId, target(), connectTimeout, authenticationTimeout)).thenReturn(connected);
 
         assertSame(connected, service.connect(command()).orElseThrow());
         var order = inOrder(hosts, sessions);
-        order.verify(hosts).findById(hostId);
+        order.verify(hosts).prepareConnection(hostId);
         order.verify(sessions).connect(sessionId, target(), connectTimeout, authenticationTimeout);
         verifyNoMoreInteractions(hosts, sessions);
     }
@@ -87,7 +87,7 @@ class SshSessionApplicationServiceTest {
     @ParameterizedTest
     @EnumSource(SshConnectionFailure.class)
     void shouldPreserveEachStableConnectionFailure(SshConnectionFailure reason) {
-        when(hosts.findById(hostId)).thenReturn(Optional.of(details));
+        when(hosts.prepareConnection(hostId)).thenReturn(Optional.of(new HostManagement.Ready(savedTarget)));
         var failed = new SshConnectionResult.Failed(sessionId, reason);
         when(sessions.connect(sessionId, target(), connectTimeout, authenticationTimeout)).thenReturn(failed);
         assertSame(failed, service.connect(command()).orElseThrow());
@@ -96,14 +96,14 @@ class SshSessionApplicationServiceTest {
     @Test
     void shouldPropagateHostLookupFailureWithoutOpeningConnection() {
         var failure = new IllegalStateException("Simulated lookup failure");
-        when(hosts.findById(hostId)).thenThrow(failure);
+        when(hosts.prepareConnection(hostId)).thenThrow(failure);
         assertSame(failure, assertThrows(IllegalStateException.class, () -> service.connect(command())));
         verifyNoInteractions(sessions);
     }
 
     @Test
     void shouldPropagateUnexpectedPortFailure() {
-        when(hosts.findById(hostId)).thenReturn(Optional.of(details));
+        when(hosts.prepareConnection(hostId)).thenReturn(Optional.of(new HostManagement.Ready(savedTarget)));
         var failure = new IllegalStateException("Simulated session port failure");
         when(sessions.connect(sessionId, target(), connectTimeout, authenticationTimeout)).thenThrow(failure);
         assertSame(failure, assertThrows(IllegalStateException.class, () -> service.connect(command())));
@@ -151,12 +151,26 @@ class SshSessionApplicationServiceTest {
         verifyNoInteractions(hosts);
     }
 
+    @Test
+    void shouldReturnMissingRequirementsWithoutAccessingSshPort() {
+        for (var pending : new HostManagement.Pending[] {
+            new HostManagement.Pending(true, true), new HostManagement.Pending(true, false),
+            new HostManagement.Pending(false, true)
+        }) {
+            when(hosts.prepareConnection(hostId)).thenReturn(Optional.of(pending));
+            var result = org.junit.jupiter.api.Assertions.assertInstanceOf(
+                SshConnectionResult.ConfigurationRequired.class, service.connect(command()).orElseThrow());
+            assertEquals(pending.credentialRequired(), result.credentialRequired());
+            assertEquals(pending.hostKeyTrustRequired(), result.hostKeyTrustRequired());
+            verifyNoInteractions(sessions);
+        }
+    }
+
     private ConnectCommand command() {
         return new ConnectCommand(sessionId, hostId, connectTimeout, authenticationTimeout);
     }
 
     private SshConnectionTarget target() {
-        return new SshConnectionTarget(details.hostId(), details.hostname(), details.port(), details.username(),
-            details.credentialReference(), details.expectedHostKeyFingerprint());
+        return savedTarget;
     }
 }

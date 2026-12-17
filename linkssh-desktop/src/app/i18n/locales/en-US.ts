@@ -97,18 +97,14 @@ const enUS = {
         hostname: "Hostname or IP address",
         port: "SSH port",
         username: "Login username",
-        credentialReference: "Existing credential UUID",
-        expectedHostKeyFingerprint: "Verified host key fingerprint",
         securityNotice:
-            "Only a credential reference is saved here. Use an existing credential UUID and verify the host fingerprint through a trusted channel.",
+            "Save this configuration offline. Credentials and host identity must be configured before connecting; those interactions are being implemented.",
         save: "Save configuration",
         saving: "Saving…",
         cancel: "Cancel",
         validation: {
             required: "Complete all required fields",
             port: "SSH port must be an integer between 1 and 65535",
-            credentialReference: "Enter a valid credential UUID",
-            fingerprint: "Use SHA256: followed by 43 Base64 characters",
         },
     },
     fileBrowser: {

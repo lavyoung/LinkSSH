@@ -91,18 +91,14 @@ const zhCN = {
         hostname: "主机名或 IP 地址",
         port: "SSH 端口",
         username: "登录用户名",
-        credentialReference: "已有凭据 UUID",
-        expectedHostKeyFingerprint: "已确认的主机公钥指纹",
         securityNotice:
-            "这里只保存凭据引用。请填写已有凭据 UUID，并通过可信渠道确认主机指纹。",
+            "可离线保存配置。凭据和服务器身份将在连接前配置并确认；相关交互正在实现。",
         save: "保存配置",
         saving: "正在保存…",
         cancel: "取消",
         validation: {
             required: "请填写所有必填项",
             port: "SSH 端口必须是 1 至 65535 之间的整数",
-            credentialReference: "请输入有效的凭据 UUID",
-            fingerprint: "指纹格式应为 SHA256: 加 43 位 Base64 字符",
         },
     },
     fileBrowser: {

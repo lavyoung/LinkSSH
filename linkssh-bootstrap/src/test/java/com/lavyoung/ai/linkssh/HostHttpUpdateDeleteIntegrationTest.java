@@ -1,9 +1,8 @@
 package com.lavyoung.ai.linkssh;
 
-import com.lavyoung.ai.linkssh.host.CredentialReference;
 import com.lavyoung.ai.linkssh.host.HostId;
 import com.lavyoung.ai.linkssh.host.HostManagement;
-import com.lavyoung.ai.linkssh.host.SshHostKeyFingerprint;
+import com.lavyoung.ai.linkssh.host.SshEndpoint;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -86,11 +85,11 @@ class HostHttpUpdateDeleteIntegrationTest {
         var updated = hosts.findById(hostId).orElseThrow();
         assertThat(updated.hostId()).isEqualTo(hostId);
         assertThat(updated.displayName()).isEqualTo("更新服务器");
-        assertThat(updated.hostname()).isEqualTo("updated.example.com");
-        assertThat(updated.port()).isEqualTo(2200);
-        assertThat(updated.username()).isEqualTo("updated-user");
-        assertThat(updated.credentialReference().value().toString()).isEqualTo(request.get("credentialReference"));
-        assertThat(updated.expectedHostKeyFingerprint().value()).isEqualTo(UPDATED_FINGERPRINT);
+        assertThat(updated.endpoint().hostname()).isEqualTo("updated.example.com");
+        assertThat(updated.endpoint().port()).isEqualTo(2200);
+        assertThat(updated.endpoint().username()).isEqualTo("updated-user");
+        assertThat(updated.credentialConfigured()).isFalse();
+        assertThat(updated.hostKeyTrusted()).isFalse();
         assertThat(hosts.findAll()).hasSize(2);
         assertThat(hosts.findById(otherId)).contains(otherBefore);
 
@@ -169,15 +168,18 @@ class HostHttpUpdateDeleteIntegrationTest {
     }
 
     private static Stream<Arguments> invalidFields() {
-        return Stream.of(Arguments.of("displayName", "   "), Arguments.of("hostname", null),
-            Arguments.of("port", 0), Arguments.of("port", 65536), Arguments.of("username", ""),
-            Arguments.of("credentialReference", "not-a-uuid"),
-            Arguments.of("expectedHostKeyFingerprint", "invalid-fingerprint"));
+        return Stream.of(
+            Arguments.of("displayName", ""), Arguments.of("displayName", "   "),
+            Arguments.of("displayName", "\u2003"), Arguments.of("displayName", null),
+            Arguments.of("hostname", "   "), Arguments.of("hostname", null),
+            Arguments.of("username", "   "), Arguments.of("username", null),
+            Arguments.of("port", 0), Arguments.of("port", -1), Arguments.of("port", 65536),
+            Arguments.of("port", null), Arguments.of("port", "invalid-port")
+        );
     }
 
     private HostId createHost() {
-        return hosts.create(new HostManagement.CreateCommand("Existing Host", "existing.example.com", 22,
-            "deploy", new CredentialReference(UUID.randomUUID()), new SshHostKeyFingerprint(FINGERPRINT)));
+        return hosts.create(new HostManagement.CreateCommand("Existing Host", new SshEndpoint("existing.example.com", 22, "deploy")));
     }
 
     private LinkedHashMap<String, Object> replacement() {
@@ -186,8 +188,6 @@ class HostHttpUpdateDeleteIntegrationTest {
         request.put("hostname", "  updated.example.com  ");
         request.put("port", 2200);
         request.put("username", "  updated-user  ");
-        request.put("credentialReference", UUID.randomUUID().toString());
-        request.put("expectedHostKeyFingerprint", UPDATED_FINGERPRINT);
         return request;
     }
 

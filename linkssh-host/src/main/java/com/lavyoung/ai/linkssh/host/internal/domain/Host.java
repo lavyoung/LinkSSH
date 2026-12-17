@@ -3,205 +3,180 @@ package com.lavyoung.ai.linkssh.host.internal.domain;
 import com.lavyoung.ai.linkssh.host.CredentialReference;
 import com.lavyoung.ai.linkssh.host.HostId;
 import com.lavyoung.ai.linkssh.host.SshConnectionTarget;
-import com.lavyoung.ai.linkssh.host.SshHostKeyFingerprint;
+import com.lavyoung.ai.linkssh.host.SshEndpoint;
 
 import java.util.Objects;
+import java.util.Optional;
 
 /**
- * 表示由用户保存并管理的一台 SSH 主机。
+ * 表示用户保存和管理的 SSH 主机配置。
  *
- * <p>主机以 {@link HostId} 保持稳定身份，主机地址、端口、用户名、凭据引用和
- * 期望的主机公钥指纹可以在主机生命周期中修改。修改连接信息不会改变主机身份。</p>
+ * <p>配置允许尚未关联凭据或尚未确认服务器身份。
+ * 保存配置不代表服务器在线，也不代表已经具备连接条件。</p>
  *
- * <p>该聚合只保存凭据引用，不保存密码、私钥或私钥口令正文；运行中的 SSH
- * 会话和连接状态属于 Execution 上下文，也不属于该聚合。</p>
+ * <p>本聚合不保存密码、私钥正文和运行中的 SSH 会话。</p>
  *
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
  * @since 0.1.0
  */
 public final class Host {
 
+    /**
+     * 主机配置的稳定身份。
+     */
     private final HostId id;
+
+    /**
+     * 用户可识别的配置名称。
+     */
     private HostDisplayName displayName;
-    private SshConnectionTarget connectionTarget;
 
-    private Host(
-        HostId id,
-        HostDisplayName displayName,
-        SshConnectionTarget connectionTarget
-    ) {
+    /**
+     * 地址、端口和登录用户名。
+     */
+    private SshEndpoint endpoint;
+
+    /**
+     * 已关联的凭据引用，未配置时为 null。
+     */
+    private CredentialReference credentialReference;
+
+    /**
+     * 已确认的服务器身份，未确认时为 null。
+     */
+    private HostKeyTrust hostKeyTrust;
+
+    private Host(HostId id, HostDisplayName displayName, SshEndpoint endpoint, CredentialReference credentialReference, HostKeyTrust hostKeyTrust) {
         this.id = Objects.requireNonNull(id, "Host id must not be null");
-        this.displayName = Objects.requireNonNull(
-            displayName,
-            "Host display name must not be null"
-        );
-        this.connectionTarget = Objects.requireNonNull(
-            connectionTarget,
-            "SSH connection target must not be null"
-        );
+        this.displayName = Objects.requireNonNull(displayName, "Host display name must not be null");
+        this.endpoint = Objects.requireNonNull(endpoint, "SSH endpoint must not be null");
 
-        if (!id.equals(connectionTarget.hostId())) {
-            throw new IllegalArgumentException(
-                "SSH connection target must belong to the same host"
-            );
+        if (hostKeyTrust != null && !hostKeyTrust.appliesTo(endpoint)) {
+            throw new IllegalArgumentException("Host key trust must belong to the current endpoint");
         }
+
+        this.credentialReference = credentialReference;
+        this.hostKeyTrust = hostKeyTrust;
     }
 
     /**
-     * 创建一台新的主机。
+     * 离线创建主机配置。
      *
-     * @param displayName                用户可识别的主机名称
-     * @param hostname                   主机名、IPv4 地址或 IPv6 地址
-     * @param port                       SSH 服务端口
-     * @param username                   SSH 登录用户名
-     * @param credentialReference        受控凭据存储中的凭据引用
-     * @param expectedHostKeyFingerprint 连接时必须匹配的主机公钥指纹
-     * @return 新创建的主机
-     * @throws NullPointerException     当必需参数为 {@code null} 时抛出
-     * @throws IllegalArgumentException 当名称为空或连接参数不合法时抛出
+     * <p>不关联凭据、不授予服务器信任，也不访问网络。</p>
+     *
+     * @param displayName 用户可识别的名称
+     * @param endpoint    已校验的地址、端口和登录用户名
+     * @return 具有新身份的主机配置
+     * @throws NullPointerException     当必需参数为 null 时抛出
+     * @throws IllegalArgumentException 当名称为空白时抛出
      */
-    public static Host create(
-        String displayName,
-        String hostname,
-        int port,
-        String username,
-        CredentialReference credentialReference,
-        SshHostKeyFingerprint expectedHostKeyFingerprint
-    ) {
-        return reconstitute(
-            HostId.newId(),
-            displayName,
-            hostname,
-            port,
-            username,
-            credentialReference,
-            expectedHostKeyFingerprint
-        );
+    public static Host create(String displayName, SshEndpoint endpoint) {
+        return new Host(HostId.newId(), new HostDisplayName(displayName), endpoint, null, null);
     }
 
     /**
-     * 根据持久化数据重新组成已有主机。
+     * 从持久化状态还原主机配置。
      *
-     * <p>该方法供 Repository Adapter 将数据库记录还原为领域对象使用。
-     * 它不会生成新的主机标识，也不会绕过领域校验。</p>
+     * <p>还原不会生成新身份，也不会绕过配置与信任归属校验。</p>
      *
-     * @param id                         已有主机标识
-     * @param displayName                用户可识别的主机名称
-     * @param hostname                   主机名、IPv4 地址或 IPv6 地址
-     * @param port                       SSH 服务端口
-     * @param username                   SSH 登录用户名
-     * @param credentialReference        受控凭据存储中的凭据引用
-     * @param expectedHostKeyFingerprint 连接时必须匹配的主机公钥指纹
-     * @return 重新组成的主机
-     * @throws NullPointerException     当必需参数为 {@code null} 时抛出
-     * @throws IllegalArgumentException 当名称为空或连接参数不合法时抛出
+     * @param id                  已有主机标识
+     * @param displayName         用户可识别的名称
+     * @param endpoint            地址、端口和登录用户名
+     * @param credentialReference 已关联凭据，未配置时为 null
+     * @param hostKeyTrust        已确认信任，未确认时为 null
+     * @return 还原后的主机配置
+     * @throws NullPointerException     当必需参数为 null 时抛出
+     * @throws IllegalArgumentException 当名称非法或信任属于其他地址时抛出
      */
-    public static Host reconstitute(
-        HostId id,
-        String displayName,
-        String hostname,
-        int port,
-        String username,
-        CredentialReference credentialReference,
-        SshHostKeyFingerprint expectedHostKeyFingerprint
-    ) {
-        HostDisplayName normalizedDisplayName =
-            new HostDisplayName(displayName);
-        SshConnectionTarget connectionTarget = new SshConnectionTarget(
-            id,
-            hostname,
-            port,
-            username,
-            credentialReference,
-            expectedHostKeyFingerprint
-        );
-
-        return new Host(id, normalizedDisplayName, connectionTarget);
+    public static Host reconstitute(HostId id, String displayName, SshEndpoint endpoint, CredentialReference credentialReference, HostKeyTrust hostKeyTrust) {
+        return new Host(id, new HostDisplayName(displayName), endpoint, credentialReference, hostKeyTrust);
     }
 
     /**
-     * 修改用户可识别的主机名称。
+     * 原子修改普通连接配置。
      *
-     * @param displayName 新的主机名称
-     * @throws NullPointerException     当名称为 {@code null} 时抛出
-     * @throws IllegalArgumentException 当名称为空时抛出
+     * <p>地址或端口变化时清除已有信任；仅修改名称或用户名时保留。
+     * 不修改凭据关联，也不接受新的可信指纹。</p>
+     *
+     * @param displayName 新显示名称
+     * @param endpoint    新地址、端口和登录用户名
+     * @throws NullPointerException     当必需参数为 null 时抛出
+     * @throws IllegalArgumentException 当名称非法时抛出
      */
-    public void rename(String displayName) {
-        this.displayName = new HostDisplayName(displayName);
+    public void updateConfiguration(String displayName, SshEndpoint endpoint) {
+        HostDisplayName updatedName = new HostDisplayName(displayName);
+        SshEndpoint updatedEndpoint = Objects.requireNonNull(endpoint, "SSH endpoint must not be null");
+
+        HostKeyTrust retainedTrust = hostKeyTrust != null && hostKeyTrust.appliesTo(updatedEndpoint) ? hostKeyTrust : null;
+
+        this.displayName = updatedName;
+        this.endpoint = updatedEndpoint;
+        this.hostKeyTrust = retainedTrust;
     }
 
     /**
-     * 修改当前主机的 SSH 连接配置。
+     * 关联已经由受控凭据用例保存的凭据。
      *
-     * <p>修改后仍然使用当前主机的 {@link HostId}，不会把该配置错误地关联到
-     * 另一台主机。</p>
+     * <p>只保存引用，不读取正文；引用存在不保证凭据存储当前可用。</p>
      *
-     * @param hostname                   新的主机名、IPv4 地址或 IPv6 地址
-     * @param port                       新的 SSH 服务端口
-     * @param username                   新的 SSH 登录用户名
-     * @param credentialReference        新的凭据引用
-     * @param expectedHostKeyFingerprint 新的预期主机公钥指纹
-     * @throws NullPointerException     当必需参数为 {@code null} 时抛出
-     * @throws IllegalArgumentException 当连接参数不合法时抛出
+     * @param reference 已保存的凭据引用
+     * @throws NullPointerException 当引用为 null 时抛出
      */
-    public void changeConnection(
-        String hostname,
-        int port,
-        String username,
-        CredentialReference credentialReference,
-        SshHostKeyFingerprint expectedHostKeyFingerprint
-    ) {
-        this.connectionTarget = new SshConnectionTarget(
-            id,
-            hostname,
-            port,
-            username,
-            credentialReference,
-            expectedHostKeyFingerprint
-        );
+    public void associateCredential(CredentialReference reference) {
+        this.credentialReference = Objects.requireNonNull(reference, "Credential reference must not be null");
     }
 
     /**
-     * 原子修改主机名称和 SSH 连接配置。
-     *
-     * <p>该方法会先创建并校验新的显示名称和连接目标。只有两部分都合法时，
-     * 才会替换聚合中的现有状态。如果任一参数不合法，聚合保持原状态不变。</p>
-     *
-     * @param displayName                新的主机显示名称
-     * @param hostname                   新的主机名、IPv4 地址或 IPv6 地址
-     * @param port                       新的 SSH 服务端口
-     * @param username                   新的 SSH 登录用户名
-     * @param credentialReference        新的凭据引用
-     * @param expectedHostKeyFingerprint 新的预期主机公钥指纹
-     * @throws NullPointerException     当必需参数为 {@code null} 时抛出
-     * @throws IllegalArgumentException 当名称为空或连接参数不合法时抛出
+     * 解除凭据关联，不删除凭据存储中的正文。
      */
-    public void updateConfiguration(
-        String displayName,
-        String hostname,
-        int port,
-        String username,
-        CredentialReference credentialReference,
-        SshHostKeyFingerprint expectedHostKeyFingerprint
-    ) {
-        HostDisplayName updatedDisplayName =
-            new HostDisplayName(displayName);
-        SshConnectionTarget updatedConnectionTarget =
-            new SshConnectionTarget(
-                id,
-                hostname,
-                port,
-                username,
-                credentialReference,
-                expectedHostKeyFingerprint
-            );
-
-        this.displayName = updatedDisplayName;
-        this.connectionTarget = updatedConnectionTarget;
+    public void removeCredentialAssociation() {
+        this.credentialReference = null;
     }
 
     /**
-     * 返回主机的稳定标识。
+     * 记录已经完成受控确认的服务器身份。
+     *
+     * <p>应用层负责验证确认操作的授权、归属、有效期和重放。
+     * 本聚合再次检查信任是否属于当前服务器地址。</p>
+     *
+     * @param trust 已确认的完整服务器信任记录
+     * @throws NullPointerException     当信任为 null 时抛出
+     * @throws IllegalArgumentException 当信任属于其他地址时抛出
+     */
+    public void trustHostKey(HostKeyTrust trust) {
+        Objects.requireNonNull(trust, "Host key trust must not be null");
+
+        if (!trust.appliesTo(endpoint)) {
+            throw new IllegalArgumentException("Host key trust must belong to the current endpoint");
+        }
+
+        this.hostKeyTrust = trust;
+    }
+
+    /**
+     * 清除服务器信任，后续连接必须重新确认。
+     */
+    public void clearHostKeyTrust() {
+        this.hostKeyTrust = null;
+    }
+
+    /**
+     * 在配置条件齐备时组装完整连接目标。
+     *
+     * <p>仅表示配置具备连接条件，不保证服务器可达、凭据可用或认证成功。</p>
+     *
+     * @return 完整目标；缺少凭据关联或服务器信任时为空
+     */
+    public Optional<SshConnectionTarget> connectionTargetIfReady() {
+        if (credentialReference == null || hostKeyTrust == null) {
+            return Optional.empty();
+        }
+
+        return Optional.of(new SshConnectionTarget(id, endpoint.hostname(), endpoint.port(), endpoint.username(), credentialReference, hostKeyTrust.getFingerprint()));
+    }
+
+    /**
+     * 返回主机配置的稳定身份。
      *
      * @return 主机标识
      */
@@ -210,7 +185,7 @@ public final class Host {
     }
 
     /**
-     * 返回用户可识别的主机名称。
+     * 返回用户可识别的名称。
      *
      * @return 主机显示名称
      */
@@ -219,12 +194,30 @@ public final class Host {
     }
 
     /**
-     * 返回当前有效的 SSH 连接目标。
+     * 返回普通连接配置，不要求凭据和信任齐备。
      *
-     * @return 不包含凭据正文的 SSH 连接目标
+     * @return 地址、端口和用户名
      */
-    public SshConnectionTarget connectionTarget() {
-        return connectionTarget;
+    public SshEndpoint endpoint() {
+        return endpoint;
+    }
+
+    /**
+     * 返回已关联凭据。
+     *
+     * @return 凭据引用；未配置时为空
+     */
+    public Optional<CredentialReference> credentialReference() {
+        return Optional.ofNullable(credentialReference);
+    }
+
+    /**
+     * 返回已确认的服务器身份。
+     *
+     * @return 完整信任记录；尚未确认时为空
+     */
+    public Optional<HostKeyTrust> hostKeyTrust() {
+        return Optional.ofNullable(hostKeyTrust);
     }
 
     @Override

@@ -20,8 +20,6 @@ test("主机写接口与 HTTP 响应处理", async (t) => {
             hostname: "example.invalid",
             port: 2222,
             username: "operator",
-            credentialReference: "00000000-0000-0000-0000-000000000001",
-            expectedHostKeyFingerprint: `SHA256:${"A".repeat(43)}`,
         };
 
         await t.test("创建发送完整 JSON 配置并读取 201 标识", async () => {

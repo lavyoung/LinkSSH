@@ -3,15 +3,16 @@ package com.lavyoung.ai.linkssh.host.internal.application;
 import com.lavyoung.ai.linkssh.host.CredentialReference;
 import com.lavyoung.ai.linkssh.host.HostId;
 import com.lavyoung.ai.linkssh.host.HostManagement;
+import com.lavyoung.ai.linkssh.host.SshEndpoint;
 import com.lavyoung.ai.linkssh.host.SshHostKeyFingerprint;
 import com.lavyoung.ai.linkssh.host.internal.application.port.outbound.HostRepository;
 import com.lavyoung.ai.linkssh.host.internal.domain.Host;
+import com.lavyoung.ai.linkssh.host.internal.domain.HostKeyTrust;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
 import org.springframework.transaction.support.AbstractPlatformTransactionManager;
@@ -143,25 +144,11 @@ class HostApplicationTransactionTest {
     }
 
     private HostManagement.CreateCommand createCommand() {
-        return new HostManagement.CreateCommand(
-            "Production Server",
-            "server.example.com",
-            22,
-            "deploy",
-            new CredentialReference(UUID.randomUUID()),
-            FINGERPRINT
-        );
+        return new HostManagement.CreateCommand("Production Server", new SshEndpoint("server.example.com", 22, "deploy"));
     }
 
     private Host createHost() {
-        return Host.create(
-            "Production Server",
-            "server.example.com",
-            22,
-            "deploy",
-            new CredentialReference(UUID.randomUUID()),
-            FINGERPRINT
-        );
+        return Host.reconstitute(com.lavyoung.ai.linkssh.host.HostId.newId(), "Production Server", new SshEndpoint("server.example.com", 22, "deploy"), new CredentialReference(UUID.randomUUID()), HostKeyTrust.confirmedFor(new SshEndpoint("server.example.com", 22, "deploy"), "ssh-ed25519", FINGERPRINT));
     }
 
     @Configuration(proxyBeanMethods = false)
