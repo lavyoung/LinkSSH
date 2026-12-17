@@ -74,6 +74,37 @@ const zhCN = {
             description: "完整设置面板将在本章后续步骤中实现。",
         },
     },
+    hostEditor: {
+        create: "新增主机配置",
+        edit: "编辑主机配置",
+        editSelected: "编辑选中主机",
+        loading: "正在加载完整配置…",
+        loadFailed: "无法加载配置，请关闭后重试",
+        notFound: "该主机配置已不存在，请关闭后刷新列表",
+        invalid: "配置未通过后端校验，请检查输入",
+        saveFailed:
+            "未能确认保存结果，请先关闭并刷新列表核对，再决定是否重试。",
+        httpFailed: "保存失败（HTTP {{status}}），请核对配置或服务状态",
+    },
+    hostForm: {
+        displayName: "显示名称",
+        hostname: "主机名或 IP 地址",
+        port: "SSH 端口",
+        username: "登录用户名",
+        credentialReference: "已有凭据 UUID",
+        expectedHostKeyFingerprint: "已确认的主机公钥指纹",
+        securityNotice:
+            "这里只保存凭据引用。请填写已有凭据 UUID，并通过可信渠道确认主机指纹。",
+        save: "保存配置",
+        saving: "正在保存…",
+        cancel: "取消",
+        validation: {
+            required: "请填写所有必填项",
+            port: "SSH 端口必须是 1 至 65535 之间的整数",
+            credentialReference: "请输入有效的凭据 UUID",
+            fingerprint: "指纹格式应为 SHA256: 加 43 位 Base64 字符",
+        },
+    },
     fileBrowser: {
         refresh: "刷新文件树",
         unavailable: "真实文件访问将在后续章节实现",

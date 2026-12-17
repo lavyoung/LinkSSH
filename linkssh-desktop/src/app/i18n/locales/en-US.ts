@@ -80,6 +80,37 @@ const enUS = {
                 "The complete settings panel will be implemented later in this chapter.",
         },
     },
+    hostEditor: {
+        create: "Add host configuration",
+        edit: "Edit host configuration",
+        editSelected: "Edit selected host",
+        loading: "Loading full configuration…",
+        loadFailed: "Unable to load the configuration. Close and try again",
+        notFound: "This host no longer exists. Close and refresh the list",
+        invalid: "The backend rejected the configuration. Check your input",
+        saveFailed:
+            "The save result could not be confirmed. Close and refresh the list before deciding whether to retry.",
+        httpFailed: "Save failed (HTTP {{status}}). Check the configuration or service",
+    },
+    hostForm: {
+        displayName: "Display name",
+        hostname: "Hostname or IP address",
+        port: "SSH port",
+        username: "Login username",
+        credentialReference: "Existing credential UUID",
+        expectedHostKeyFingerprint: "Verified host key fingerprint",
+        securityNotice:
+            "Only a credential reference is saved here. Use an existing credential UUID and verify the host fingerprint through a trusted channel.",
+        save: "Save configuration",
+        saving: "Saving…",
+        cancel: "Cancel",
+        validation: {
+            required: "Complete all required fields",
+            port: "SSH port must be an integer between 1 and 65535",
+            credentialReference: "Enter a valid credential UUID",
+            fingerprint: "Use SHA256: followed by 43 Base64 characters",
+        },
+    },
     fileBrowser: {
         refresh: "Refresh file tree",
         unavailable:

@@ -18,11 +18,13 @@ TypeScript、Vite、Tailwind CSS 4、Zustand 和 i18next 构建。
 `localhost:8080` 或远程域名。完整安装包始终包含本地运行能力；远程连接失败时
 不得静默切换到本地模式，本地与远程数据首期也不自动同步。
 
-当前已实现基于 fetch 的请求入口和主机查询 API，开发环境的 /api 经 Vite 转发至
+当前已实现基于 fetch 的请求入口和主机查询、创建、完整更新与删除 API，开发环境的 /api 经 Vite 转发至
 用户配置的 127.0.0.1:8081。VITE_API_BASE_URL 可显式指定非敏感服务地址。
 真实主机列表已接入 Store 和侧栏，支持刷新、搜索、加载、空列表与失败提示，
 并提供中英文文案；AppShell 和终端读取同一选择。构建及 Store 专项测试通过，
 运行中的页面已核验空列表、刷新和语言切换。
+写接口尚未接入表单；创建读取 201 JSON，更新/删除接受 204 无正文响应，统一
+HTTP 状态检查且不自动重试写入。专项测试使用模拟响应，尚未进行实际写入联调。
 Vite 代理仅用于开发；安装包的本地后端生命周期和 Endpoint 发现/选择尚未实现，
 继续按 ADR-0005 和 PROJECT_PLAN 的 P0.4、P1.2 落地。
 
@@ -48,7 +50,7 @@ linkssh-desktop/
 │   ├── styles/             # Tailwind 入口与主题设计令牌
 │   ├── App.tsx             # React 根组件
 │   └── main.tsx            # React 入口与全局样式导入
-├── tests/                  # 主机列表请求、选择与失败恢复专项测试
+├── tests/                  # 主机列表、写接口与 HTTP 响应处理专项测试
 ├── src-tauri/              # Tauri 原生端工程
 │   ├── capabilities/       # Tauri 权限能力声明
 │   ├── icons/              # 桌面应用图标
@@ -98,14 +100,15 @@ npm install
 npm run build
 ```
 
-## 主机列表专项测试
+## 主机 API 与列表专项测试
 
 ```powershell
 npm test
 ```
 
 使用 Node 内置测试运行器与既有 Vite 加载器，不新增依赖。模拟 HTTP 响应验证
-加载去重、选择同步和失败恢复，不访问用户数据库或系统密钥链。
+加载去重、选择同步、失败恢复，以及写接口 JSON 正文、204、HTTP/网络失败与
+取消信号传播，不访问用户数据库或系统密钥链。
 
 ## Rust 检查
 

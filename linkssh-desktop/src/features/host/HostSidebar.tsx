@@ -1,11 +1,21 @@
-import { CirclePlus, RefreshCw, Search, Server } from "lucide-react";
+import { CirclePlus, Pencil, RefreshCw, Search, Server } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import {
+    HostConfigurationDialog,
+    type HostEditorTarget,
+} from "./HostConfigurationDialog";
 import { useHostSelectionStore } from "./host.store";
 
+/**
+ * 展示真实主机列表并提供配置新增、编辑入口。
+ *
+ * @returns 主机侧栏
+ */
 export function HostSidebar() {
     const { t } = useTranslation();
     const [search, setSearch] = useState("");
+    const [editor, setEditor] = useState<HostEditorTarget>();
 
     const hosts = useHostSelectionStore((state) => state.hosts);
     const selectedHostId = useHostSelectionStore(
@@ -28,20 +38,36 @@ export function HostSidebar() {
     );
 
     let errorMessage: string | undefined;
+
     if (loadState.status === "error") {
         errorMessage =
             loadState.httpStatus === undefined
                 ? t("sidebar.hosts.loadFailed")
                 : t("sidebar.hosts.httpFailed", {
-                      status: loadState.httpStatus,
-                  });
+                    status: loadState.httpStatus,
+                });
     }
 
     let footerMessage = t("sidebar.hosts.loading");
+
     if (loadState.status === "ready") {
         footerMessage = t("sidebar.hosts.loaded");
     } else if (loadState.status === "error") {
         footerMessage = t("sidebar.hosts.loadFailed");
+    }
+
+    /**
+     * 保存成功后关闭弹窗，刷新列表并选择已保存主机。
+     *
+     * 刷新失败由列表状态提示，不重新提交保存请求。
+     *
+     * @param hostId 本次成功保存的主机标识
+     */
+    function handleSaved(hostId: string): void {
+        setEditor(undefined);
+        setSearch("");
+
+        void loadHosts().then(() => selectHost(hostId));
     }
 
     return (
@@ -71,11 +97,25 @@ export function HostSidebar() {
                 </button>
 
                 <button
-                    disabled
                     type="button"
+                    disabled={loading || !selectedHostId}
+                    onClick={() => {
+                        setEditor({ mode: "edit", hostId: selectedHostId });
+                    }}
+                    aria-label={t("hostEditor.editSelected")}
+                    title={t("hostEditor.editSelected")}
+                    className="flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent disabled:opacity-50"
+                >
+                    <Pencil className="size-4" aria-hidden="true" />
+                </button>
+
+                <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => setEditor({ mode: "create" })}
                     aria-label={t("sidebar.hosts.add")}
-                    title={t("header.addConnectionUnavailable")}
-                    className="flex size-8 items-center justify-center rounded-md text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                    title={t("sidebar.hosts.add")}
+                    className="flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent disabled:opacity-50"
                 >
                     <CirclePlus className="size-4" aria-hidden="true" />
                 </button>
@@ -105,10 +145,7 @@ export function HostSidebar() {
                 </div>
 
                 {errorMessage && (
-                    <p
-                        role="alert"
-                        className="mb-3 rounded-md border border-border p-3 text-xs text-muted-foreground"
-                    >
+                    <p role="alert" className="mb-3 rounded-md border border-border p-3 text-xs text-muted-foreground">
                         {errorMessage}
                     </p>
                 )}
@@ -135,6 +172,9 @@ export function HostSidebar() {
                     {filteredHosts.map((host) => {
                         const selected = host.id === selectedHostId;
                         const connected = host.status === "online";
+                        const statusLabel = t(
+                            connected ? "sidebar.hosts.online" : "sidebar.hosts.offline",
+                        );
 
                         return (
                             <button
@@ -150,8 +190,11 @@ export function HostSidebar() {
                                 ].join(" ")}
                             >
                                 <Server className="size-5 shrink-0" aria-hidden="true" />
+
                                 <span className="min-w-0 flex-1">
-                                    <span className="block truncate text-sm">{host.name}</span>
+                                    <span className="block truncate text-sm">
+                                        {host.name}
+                                    </span>
                                     <span className="block truncate text-xs font-normal text-muted-foreground">
                                         {host.address}
                                     </span>
@@ -159,12 +202,8 @@ export function HostSidebar() {
 
                                 <span
                                     role="img"
-                                    aria-label={t(
-                                        connected ? "sidebar.hosts.online" : "sidebar.hosts.offline",
-                                    )}
-                                    title={t(
-                                        connected ? "sidebar.hosts.online" : "sidebar.hosts.offline",
-                                    )}
+                                    aria-label={statusLabel}
+                                    title={statusLabel}
                                     className={[
                                         "size-2 shrink-0 rounded-full",
                                         connected ? "bg-emerald-500" : "bg-muted-foreground/40",
@@ -179,6 +218,15 @@ export function HostSidebar() {
             <footer className="shrink-0 border-t border-sidebar-border p-3 text-xs text-muted-foreground">
                 {footerMessage}
             </footer>
+
+            {editor && (
+                <HostConfigurationDialog
+                    key={editor.mode === "edit" ? editor.hostId : "create"}
+                    target={editor}
+                    onSaved={handleSaved}
+                    onClose={() => setEditor(undefined)}
+                />
+            )}
         </section>
     );
 }
