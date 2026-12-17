@@ -60,6 +60,10 @@ linkssh-bootstrap
 
 ## 配置原则
 
+Bootstrap 按技术职责组织：`configuration` 放数据源和凭据配置，`directory` 放
+凭据目录生命周期，`session` 放本地 API 会话及受控输入帧解析。它们属于组合根
+技术目录，不是新业务上下文；会话类型保持包内可见，测试镜像对应包。
+
 - 通用非敏感配置可以写入 `application.yml`
 - 环境差异通过 Profile 或环境变量处理
 - 密码、私钥、令牌和模型密钥不得提交到版本库
@@ -75,10 +79,29 @@ linkssh-bootstrap
 开发端口继续沿用通用配置的 `8081`，对应 Vite 的环回代理；随机端口发现和受控
 IPC 随 Tauri 生命周期实施。环回监听不能替代认证与来源校验，这两项仍待实现。
 
-下一教程块由用户实现包内 `LinkSshLocalApiSession`，只保留受控启动令牌的摘要，
-校验有效期并在成功后返回后端生成的调用者会话 UUID；最长有效期 30 分钟，错误
-令牌不关闭合法会话，到期或关闭后清理摘要。它是 Bootstrap 技术对象，不进入
-业务模块或 shared-kernel。输入通道、HTTP Filter 和客户端认证尚未实现。
+包内 `LinkSshLocalApiSession` 已由用户完成，只保留受控启动令牌的摘要，校验
+有效期并在成功后返回后端生成的调用者会话 UUID。七个专项及 17 项架构检查通过；
+不代表入口已受保护。它是 Bootstrap 技术对象，不进入业务模块或 shared-kernel。
+
+包内 `session.LinkSshLocalApiSessionInput` 已实现固定 37 字节帧解析，六个专项
+测试通过；包含会话、目录装配和架构的 33 项验证通过。解析不等待 EOF、不关闭
+调用方输入流。`readWithin` 已实现，六个专项连同帧与会话共 19 项通过，验证
+调用方超时、中断及未交付或迟到会话的关闭；不保证任意底层流立即响应中断。
+
+用户已新增 `configuration.LinkSshLocalApiSessionConfiguration`，把受控 stdin 和
+会话装配为 Spring 生命周期资源，local-windows 初始化时最多等待十秒，失败
+终止启动；先关闭会话，再关闭输入流。`readWithin` 可见性已修正，六个装配专项
+测试通过，覆盖单例、非懒加载、失败和清理顺序，不读取真实 System.in。两个
+session 技术类型与 readWithin 公开仅供 Bootstrap 装配，内部 read 和会话构造器
+无需公开。下一教程块为 `session.LinkSshLocalApiFilter`，校验环回来源、精确
+Origin 白名单及 Bearer 令牌，把认证成功的会话身份包装为标准 Principal。
+过滤器与 HTTP 注册已由用户实现，按来源→Spring CORS→令牌认证处理，通过单个
+FilterRegistrationBean 注册，local-windows.yml 显式配置开发 Origin。过滤器
+十六项及 HTTP 装配五项通过，覆盖合法预检、普通 OPTIONS 认证、实际 401 的
+跨域响应和 Servlet 注册；受影响 Reactor 回归通过，Bootstrap 142 项零失败，
+包含十七项架构检查。启动端发送和前端令牌附带仍待实现，不发布凭据入口。
+下一教程块在 Tauri 原生端实现启动令牌及帧发送对象；当前不得把手动 java -jar
+当作已经完成受控 stdin 初始化的启动方式。
 
 使用可执行 JAR 启动时，修改源码配置不会更新正在运行的制品。需先在原终端停止
 旧服务，执行 `mvn -pl linkssh-bootstrap -am package`，再以 `local-windows` Profile

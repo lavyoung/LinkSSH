@@ -38,6 +38,7 @@ class ArchitectureTest {
                     BASE_PACKAGE + ".localstorage..",
                     BASE_PACKAGE + ".execution.internal.infrastructure.."
             )
+            .and().doNotHaveFullyQualifiedName(BASE_PACKAGE + ".directory.LinkSshCredentialDirectory")
             .should().dependOnClassesThat().resideInAPackage(BASE_PACKAGE + ".localstorage..")
             .because("文件权限与锁不能进入业务公开契约、领域、应用或入站接口层");
 

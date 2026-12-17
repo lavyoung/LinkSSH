@@ -74,6 +74,52 @@ LinkSSH 必须支持以下两种并列模式：
 - 受控 IPC、来源校验、入口适配和生命周期轮换另行完成并验收；未完成前不开放
   凭据录入入口。远程服务不使用本地启动令牌作为远程身份认证方案。
 
+受控输入帧使用固定二进制格式：`[4B LSAS][1B version=1][32B token]`，共 37 字节。
+解析器只读取一帧，不等待 EOF、不关闭调用方输入流，拒绝未知标识、未知版本和
+截断数据，所有路径清理内部令牌数组。独立解析器不负责网络或流读取超时；真实
+启动装配必须在 HTTP 可用前提供有界等待、失败关闭和生命周期轮换，未完成前
+不得把解析器直接当作已受保护的启动入口，也不得从 HTTP 请求调用该解析器。
+
+有界等待由同一解析器的启动专用 readWithin 实现，上限最多十秒。调用方超时或
+中断时放弃结果并请求读取线程中断；已创建但未交付的会话和迟到会话必须关闭。
+任意 InputStream 不保证响应中断，不能宣称它立即停止；流最终关闭和启动失败
+退出由生命周期所有者负责。该方法只用于受控启动，不对 HTTP 或任意任务开放。
+
+本地会话初始化装配沿用用户统一的 configuration 目录，session 技术类型及
+readWithin 为跨包装配提供必要的 public 可见性；不形成业务模块 API，不将原始
+read、会话构造器或其他方法机械公开。
+local-windows 下显式非懒加载读取受控 stdin，初始等待十秒、会话有效期三十分钟；
+缺失、格式错误、超时或中断均终止启动，不能退回匿名运行。输入流和会话交给
+Spring 关闭，会话先于依赖的输入流销毁。此装配不是完整入口保护，须与可信启动
+端帧发送、HTTP 认证、来源约束和后续受控轮换共同验收后启用敏感接口。
+
+本地 HTTP 适配约定：Bootstrap 的 session 过滤器只接受环回请求，Host 必须为
+localhost 或 127.0.0.1 及当前实际端口；不信任转发头改写来源。Origin 存在时精确
+匹配部署白名单，重复相关头拒绝；无 Origin 的原生客户端也必须提供有效认证。
+Authorization 使用 `Bearer <64 hex characters>` 表示 32 字节启动令牌，允许 HTTP
+容器所需的短生命周期头字符串，不进入日志、URL、普通响应或持久化；解码字节
+数组用后清理。校验成功包装标准 Servlet Principal，其 name 为后端会话 UUID，
+Interfaces 不反向依赖 Bootstrap，不从客户端提交的 callerSessionId 获取身份。
+认证失败返回固定 401 LOCAL_API.UNAUTHORIZED，来源失败固定 403
+LOCAL_API.REQUEST_REJECTED，不回显请求或异常。CORS 在同一过滤器内先于令牌认证、
+后于来源检查，使用 Spring DefaultCorsProcessor 和精确白名单；不得通过跳过
+所有 OPTIONS、允许任意 Origin 或匿名令牌入口
+替代。过滤器类与注册、启动帧发送、前端临时令牌和过期处理须共同验收。
+
+只注册一个 FilterRegistrationBean 映射 /*，不同时声明自动注册的 Filter Bean。
+受限 CORS 允许现有 GET/HEAD/POST/PUT/DELETE/OPTIONS 与 Authorization、Content-Type、
+Accept 请求头，预检缓存五分钟，不启用 Cookie 凭据。只有通过来源及 CORS 校验
+的真实预检提前返回；普通 OPTIONS 和实际请求仍需认证。CORS 拒绝使用 Spring
+固定响应，不回显秘密，客户端不能依赖其 message 作判断。
+
+原生发送端使用 getrandom 提供的操作系统随机源生成 32 字节令牌，使用 zeroize
+管理其所有权对象正常销毁时的清理，不声称能消除移动、系统调用或异常终止产生的
+所有副本。对象不派生 Debug、Clone 或 Serialize；启动帧通过 Write::write_all
+顺序发送标识、版本和令牌并 flush，不拼接额外秘密副本。每个对象只允许一次发送
+尝试，部分写入失败时禁止在相同通道自动重试；进程所有者负责终止该次启动并清理。
+此对象仅属于 Tauri 原生启动设施，不向 WebView 开放通用 Write 或进程控制权限，
+也不代替子进程监督、随机端口发现、前端短期认证与会话轮换的后续验收。
+
 ### 3. 远程服务模式
 
 远程模式下，桌面客户端连接独立部署的 LinkSSH Server，不启动内置 Java 后端。

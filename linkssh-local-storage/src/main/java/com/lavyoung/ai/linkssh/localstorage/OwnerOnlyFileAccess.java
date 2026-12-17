@@ -90,9 +90,7 @@ public final class OwnerOnlyFileAccess {
 
         if (posix != null) {
             var permissions = posix.readAttributes();
-            if (!permissions.owner().equals(currentUser) || !permissions.permissions().equals(
-                PosixFilePermissions.fromString("rwx------")
-            )) {
+            if (!permissions.owner().equals(currentUser) || !permissions.permissions().equals(PosixFilePermissions.fromString("rwx------"))) {
                 throw accessDenied();
             }
             return;
@@ -161,21 +159,14 @@ public final class OwnerOnlyFileAccess {
         var store = Files.getFileStore(context);
 
         if (store.supportsFileAttributeView("posix")) {
-            return PosixFilePermissions.asFileAttribute(
-                PosixFilePermissions.fromString(
-                    directory ? "rwx------" : "rw-------"
-                )
-            );
+            return PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString(directory ? "rwx------" : "rw-------"));
         }
 
         if (!store.supportsFileAttributeView("acl")) {
             throw unsupportedPermissions();
         }
 
-        AclEntry.Builder builder = AclEntry.newBuilder()
-            .setType(AclEntryType.ALLOW)
-            .setPrincipal(currentUser(context))
-            .setPermissions(EnumSet.allOf(AclEntryPermission.class));
+        AclEntry.Builder builder = AclEntry.newBuilder().setType(AclEntryType.ALLOW).setPrincipal(currentUser(context)).setPermissions(EnumSet.allOf(AclEntryPermission.class));
 
         if (directory) {
             builder.setFlags(AclEntryFlag.FILE_INHERIT, AclEntryFlag.DIRECTORY_INHERIT);
@@ -197,9 +188,7 @@ public final class OwnerOnlyFileAccess {
     }
 
     private static UserPrincipal currentUser(Path context) throws IOException {
-        return context.getFileSystem()
-            .getUserPrincipalLookupService()
-            .lookupPrincipalByName(System.getProperty("user.name"));
+        return context.getFileSystem().getUserPrincipalLookupService().lookupPrincipalByName(System.getProperty("user.name"));
     }
 
     private static AccessDeniedException accessDenied() {

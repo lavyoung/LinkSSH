@@ -2,6 +2,8 @@ server:
   address: 127.0.0.1
 
 linkssh:
+  local-api:
+    allowed-origins: http://localhost:1420,http://127.0.0.1:1420
   credentials:
     directory: ${LINKSSH_CREDENTIAL_DIRECTORY:${user.home}/.linkssh/credentials}
     namespace: com.lavyoung.ai.linkssh
