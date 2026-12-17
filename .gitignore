@@ -27,6 +27,7 @@ debug/
 **/debug/
 **/*.rs.bk
 **/mutants.out*/
+linkssh-desktop/src-tauri/bundle-input/
 
 # Local environment and secrets
 .env

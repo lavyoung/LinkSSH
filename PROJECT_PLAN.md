@@ -6,7 +6,7 @@
 ## 1. 文档状态
 
 - 状态：Active
-- 规划版本：1.66
+- 规划版本：1.73
 - 最后更新：2026-12-17
 - 当前阶段：第 1-6 节离线配置链路已验收，下一步受控凭据录入与首次主机信任
 - 技术基线：Java 21、Maven 3.9+、Spring Boot 4.1.x
@@ -279,10 +279,12 @@ SFTP、终端和 AI 对话仍使用静态演示数据，不接入真实后端能
 
 ### P0.4：双部署拓扑与自包含交付
 
-状态：本地入口基础约束落实中，Tauri 生命周期与安装包实施未开始
+状态：双制品打包配置与守卫已落实，本地生命周期和完整安装包运行验收待完成
 
 - [x] 接受 ADR-0005，确定自包含桌面与远程服务双部署拓扑
-- [ ] 建立统一 API Endpoint 与运行模式配置
+- [x] 接受 ADR-0010，明确构建时选择一体包或纯客户端包
+- [x] 落实两套打包配置、资源检查及原生模块条件编译
+- [ ] 建立统一 API Endpoint：一体包发现本地地址，纯客户端读取外部服务配置
 - [ ] 由 Tauri 管理本地 Java 后端启动、健康检查和优雅关闭
 - [ ] 使用精简 Java 21 Runtime 和后端制品生成自包含安装包
 - [ ] 本地后端使用环回随机端口和短生命周期会话认证
@@ -290,8 +292,10 @@ SFTP、终端和 AI 对话仍使用静态演示数据，不接入真实后端能
 - [ ] 验证无 JDK、无外部数据库和无 LinkSSH 服务环境下的桌面启动
 - [ ] 验证远程模式不启动本地后端并复用相同 API 契约
 
-两种模式共享同一业务模块，不维护两套领域实现。完整桌面安装包始终包含本地
-运行能力；远程模式由用户显式选择，连接失败时不得静默切换或自动合并数据。
+两种拓扑共享同一业务模块，不维护两套领域实现。构建时选择 bundled 一体包或
+client 纯客户端包。一体包包含 Java 后端与 Runtime，只允许其受控环回地址；
+纯客户端包没有后端 JAR、Runtime 或本地后端启动代码，连接外部配置的服务端。
+不提供页面模式切换，失败不得切换另一种拓扑或自动合并数据。
 
 ### P0.5：异常与日志体系设计及渐进迁移
 
@@ -947,13 +951,97 @@ Modulith 两项及 ArchUnit 十五项；未重启用户服务或读取真实 std
 令牌，zeroize 1.9.2 管理对象退出时的清理，以 Write::write_all 发送固定启动帧。
 不派生 Debug、Clone 或 Serialize，不向 React 暴露通用写入能力；一次初始化发送
 失败后不能在同一通道重试半帧。只新增实际使用的原生技术类型，不创建业务模块。
-Cargo 依赖、令牌对象和 lib.rs 模块声明待用户手写，尚未启动 Java 子进程、发现
-随机端口、附带前端令牌或完成会话轮换；不提前重启或开放敏感接口。CORS 不替代认证。
+Cargo 依赖、令牌对象及 lib.rs 模块声明已由用户完成，cargo check --locked 通过。
+七个原生专项通过，覆盖 Java 兼容帧、短写入、Interrupted 恢复、重复发送、部分
+写入失败、flush 失败及 WriteZero，错误来源保留；测试缓冲区退出时清理，不输出
+随机正文。测试直接编译内部源模块，不为测试扩大生产 API；未启动真实后端。
+
+下一教程块为原生 LocalBackendProcess，持有当前 Child 和 LocalApiSessionToken。
+原生组合根提供可信 Java 和 JAR 文件路径，以 Command 的独立参数启动 local-windows、
+127.0.0.1 和随机端口 0，经受控 stdin 立即发送初始化帧并关闭本次写端。Windows
+使用 CREATE_NO_WINDOW；开发诊断暂继承 stdout/stderr，不从日志推断服务已就绪。
+spawn 只表示进程已创建且帧已发送，不表示 HTTP 已就绪或启动已成功；必须保留
+退出检查、后续有界就绪验证和端口发现。初始化失败和所有权丢弃时回收本次子进程，
+显式强制回收保留 I/O 错误，Drop 兜底失败记录安全诊断，不清理外部进程。
+该对象与模块声明已由用户手写，暂不接入 Tauri run。新增六项 Windows 进程测试，
+使用 JDK 21 编译的专用 JAR，不加载 Spring、数据库、密钥链或 SSH，验证路径拒绝、
+系统错误保留、参数/启动帧/EOF、停止幂等、Drop 回收、自然退出及多进程隔离。
+当前两项通过、四项未通过：std::fs::canonicalize 在 Windows 返回的 verbatim
+路径使本环境 JDK 21 的 JAR 主类加载失败。独立同 JAR 对照复现：普通路径正常，
+\\?\ 前缀路径 ClassNotFoundException。进程存在和帧写入成功不能视为就绪。
+
+经用户明确授权，本步已修复：Cargo 直接声明 dunce 1.0.5（锁文件已有该传递依赖），
+spawn 使用 dunce::canonicalize 解析 Java/JAR 路径，不自行裁剪前缀。cargo check
+通过并更新 Cargo.lock 根包依赖记录；--locked 下原生两套专项全部通过，共十三项
+（启动帧七项、Windows 进程六项），原先四项失败均已消除，包含带空格的 JAR 路径。
+测试使用项目指定 JDK 21 和临时专用 JAR，未启动真实业务后端或访问个人存储。
+下一步受控就绪信息与端口发现；正式打包路径、前端认证、轮换及优雅关闭仍待验收。
+
+当前教程块为 Java 就绪发送端 LinkSshLocalApiReadySignal：只在 local-windows
+注册，依赖已初始化的本地会话，处理所属上下文的 ApplicationReadyEvent。校验
+环回配置及实际端口后，经 stdout 发布一次七字节二进制帧：四字节 LSRD、一字节
+版本 1、两字节大端无符号端口（1..65535），不包含令牌或凭据。使用底层 stdout
+OutputStream 保留 I/O 错误，不依赖 PrintStream 吞掉异常后的状态判断。
+local-windows 关闭 Banner，并以独立 Logback 配置把普通日志转到 stderr，stdout
+只承载机器协议。该组件不关闭进程拥有的 stdout，部分发送失败必须终止启动，
+不得在同一通道重发。组件与两个资源文件已由用户完成，十项通知专项及两项部署
+资源测试全部通过，覆盖完整无符号端口范围、外来/重复/并发事件、非法配置、
+部分写入/flush 失败的 cause 与禁止重发、不关闭输出、实际 Banner 绑定和 stderr
+Appender。当前解析器可将未加引号的 off 绑定为 Banner.Mode.OFF，不据推测改配置。
+mvn -pl linkssh-bootstrap -am test 通过，Bootstrap 154 项零失败，含十七项架构
+检查及其他依赖模块回归；未使用真实标准输出发布就绪帧，真实管道联调仍待实施。
+
+下一块在原生进程所有者中管道化 stdout，严格读取并校验该帧，启动总等待预算
+初定三十秒；禁止扫描普通日志或跳过未知字节猜测端口。超时、无效帧、提前退出
+或后续验证失败均回收本次子进程，不切回固定端口或匿名运行。当前 Rust 尚未
+读取就绪信息，不调用 run 启动后端；带认证的 HTTP 验证与完整生命周期仍待验收。
+
+当前手写块先新增原生 local_backend_ready 模块，receive_ready_address 消费当前
+子进程的 ChildStdout，并接收自启动开始计算的绝对 Instant 截止时间（剩余不超过
+三十秒）。命名读取线程执行 read_exact，容量一的通道传回解析结果，等待方按剩余
+预算返回；完整帧在截止时间后才被接收时也拒绝。仅接受 LSRD、版本 1 和非零 u16
+端口，构造固定 127.0.0.1 的 SocketAddrV4。读取 I/O 错误保留原始 cause，不等 EOF，
+不扫描文本。超时不保证强制中断阻塞读，调用方必须回收所属子进程使管道关闭；
+线程句柄丢弃不是取消协议。已检测到用户新增模块和 lib.rs 声明，尚未核验；
+进程对象接入仍待完成，按下述最新顺序先落实统一 Endpoint。
+
+用户明确交付类型在构建时确定，并授权当前落实打包配置，采用 ADR-0010。
+bundled 一体包仅使用受控 IPv4 环回随机端口，不读取远程地址覆盖；client 纯
+客户端包只包含 React/Tauri，物理排除 Java JAR、Runtime 及 SQLite JDBC，并通过
+Cargo feature 排除本地启动、令牌和就绪读取代码。不新增模式设置页或运行时
+local/remote 切换，也不通过用户配置改变制品类型。
+
+当前先落实两套 Tauri 资源配置、受控 npm 命令、编译守卫及验证。专用后端资源
+放入忽略的 bundle-input 目录；一体包缺失 JAR 或 Java 21 Runtime 时拒绝打包。
+client 的服务根 URL 后续从外部部署配置读取，允许反向代理前缀，认证材料独立
+管理；统一请求层消费对应制品的 Endpoint。既有 VITE_API_BASE_URL 仅用于开发。
+local_backend_ready 已手写但未验收，仅属于一体包；现有本地生命周期继续按教程
+推进。远程身份认证、TLS、授权和 Vault 仍按原规划独立验收，不回退本地后端。
+
+打包配置现已落地：tauri.bundled.conf.json 与 tauri.client.conf.json 分别声明资源
+和安装标识，package:bundled / package:client 共用受控入口并隔离 target 输出。
+Cargo 默认无本地后端 feature；bundled-backend 显式启用三个本地模块和 getrandom、
+zeroize、dunce 专用直接依赖。build.rs 验证交付类型、feature、资源清单与安装
+标识，拒绝裸发布构建和纯客户端夹带后端。说明见 linkssh-desktop/packaging/README.md。
+
+验证：package:check 通过；npm test 二十项通过；package:verify 十二项通过，
+含两项实际 Cargo 错配拒绝测试；无 feature 与 bundled-backend 的 cargo check
+均通过，本地原生十三项通过。package:client -- --debug --no-bundle 已经实际经
+Tauri 构建成功，输出 target/client/debug/linkssh-desktop.exe，未运行该程序。
+一体包缺少 bundle-input 输入时正确拒绝，尚未生成完整安装器，不宣称一体包
+运行、JNA Runtime 加载或纯客户端远程配置读取完成。两者均不提供模式设置页。
 
 ## 14. 变更记录
 
 | 日期 | 版本 | 变更 |
 |---|---|---|
+| 2026-12-17 | 1.73 | 接受 ADR-0010 并落地双制品配置、编译裁剪和防混入守卫；纯客户端开发二进制构建及相关验证通过 |
+| 2026-12-17 | 1.72 | 按用户要求优先统一运行时 Endpoint 与可配置远程 URL，明确环回限制仅属于本地启动分支 |
+| 2026-12-17 | 1.71 | 就绪发送端十二项及 Bootstrap 一百五十四项回归通过，推进原生绝对截止时间读取与严格帧校验教程 |
+| 2026-12-17 | 1.70 | 约定 LSRD 七字节就绪帧及 stdout/stderr 分流，推进 Java ApplicationReadyEvent 发送端教程，代码待手写 |
+| 2026-12-17 | 1.69 | 经授权引入直接依赖 dunce 并修复 Java/JAR 路径，Cargo 检查及原生十三项专项全部通过 |
+| 2026-12-17 | 1.68 | 新增 Windows 进程生命周期专项并复现 verbatim 路径导致 JAR 主类加载失败，停留本步指导使用 dunce 修正 |
+| 2026-12-17 | 1.67 | 原生令牌检查与七个故障专项通过，推进持有 Child、发送启动帧及失败回收的进程所有权教程 |
 | 2026-12-17 | 1.66 | CORS 与注册二十一项、Bootstrap 一百四十二项及依赖回归通过，推进 Tauri 原生启动令牌与帧发送教程 |
 | 2026-12-17 | 1.65 | 过滤器十项及装配架构二十三项通过，推进来源优先的受限 CORS 与单次注册教程 |
 | 2026-12-17 | 1.64 | 启动装配六项验证通过，推进环回来源校验、Bearer 认证与 Principal 身份适配教程 |

@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "identifier": "com.lavyoung.ai.linkssh",
   "build": {
+    "features": [],
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
     "beforeBuildCommand": "npm run build",
@@ -26,6 +27,8 @@
   },
   "bundle": {
     "active": true,
+    "resources": [],
+    "externalBin": [],
     "targets": "all",
     "icon": [
       "icons/32x32.png",

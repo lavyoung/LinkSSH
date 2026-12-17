@@ -77,7 +77,8 @@ Bootstrap 按技术职责组织：`configuration` 放数据源和凭据配置，
 接入凭据录入和主机信任 HTTP 前，先按 ADR-0005 在 `application-local-windows.yml`
 收紧 `server.address` 为 `127.0.0.1`，源配置、重新打包及实际环回监听已完成核验。
 开发端口继续沿用通用配置的 `8081`，对应 Vite 的环回代理；随机端口发现和受控
-IPC 随 Tauri 生命周期实施。环回监听不能替代认证与来源校验，这两项仍待实现。
+IPC 随 Tauri 生命周期实施。认证与来源过滤器已实现，完整桌面入口仍需接入启动
+端、就绪发现和前端认证；环回监听本身不能替代这些保护。
 
 包内 `LinkSshLocalApiSession` 已由用户完成，只保留受控启动令牌的摘要，校验
 有效期并在成功后返回后端生成的调用者会话 UUID。七个专项及 17 项架构检查通过；
@@ -99,9 +100,17 @@ Origin 白名单及 Bearer 令牌，把认证成功的会话身份包装为标�
 FilterRegistrationBean 注册，local-windows.yml 显式配置开发 Origin。过滤器
 十六项及 HTTP 装配五项通过，覆盖合法预检、普通 OPTIONS 认证、实际 401 的
 跨域响应和 Servlet 注册；受影响 Reactor 回归通过，Bootstrap 142 项零失败，
-包含十七项架构检查。启动端发送和前端令牌附带仍待实现，不发布凭据入口。
-下一教程块在 Tauri 原生端实现启动令牌及帧发送对象；当前不得把手动 java -jar
+包含十七项架构检查。原生启动令牌与进程对象已实现，两套十三项专项通过，仍未
+接入 Tauri run、端口发现或前端认证，不发布凭据入口。当前不得把手动 java -jar
 当作已经完成受控 stdin 初始化的启动方式。
+
+当前教程块为 session.LinkSshLocalApiReadySignal，仅在 local-windows 的所属
+上下文收到 ApplicationReadyEvent 后，将实际端口发布为 LSRD/version/port 七字节
+二进制帧。配套关闭 Banner，以 logback-local-windows.xml 将普通日志输出到
+stderr，stdout 保留给机器协议。组件和资源已完成，通知十项及资源两项专项通过，
+受影响 Reactor 回归通过，Bootstrap 154 项零失败，包含十七项架构检查。原生端
+尚未读取此帧，下一块实现受截止时间约束的读取器；就绪通知不代替后续 HTTP
+认证验证、退出监测和真实管道联调。
 
 使用可执行 JAR 启动时，修改源码配置不会更新正在运行的制品。需先在原终端停止
 旧服务，执行 `mvn -pl linkssh-bootstrap -am package`，再以 `local-windows` Profile

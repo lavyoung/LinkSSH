@@ -16,8 +16,8 @@ LinkSSH 规划支持两种并列模式：
 
 - 自包含桌面模式：一个安装包包含 Tauri 客户端、Java 后端、精简 Java 21 Runtime
   和 SQLite，不依赖远程 LinkSSH 服务或外部数据库。
-- 远程服务模式：桌面客户端通过相同 REST、SSE 和 WebSocket 契约连接独立部署的
-  LinkSSH Server，不启动内置后端。
+- 前后端分离交付：纯客户端包只有 React/Tauri，不包含 Java 后端、Runtime 或
+  本地后端启动链路，通过配置的地址连接独立部署的 LinkSSH Server。
 
 两种模式共享相同业务模块。SQLite 只保存非敏感数据并由 Java 后端独占访问；
 密码、私钥和模型 Token 只通过凭据引用进入受控的本地密钥链或服务端 Vault。
@@ -25,6 +25,8 @@ LinkSSH 规划支持两种并列模式：
 
 详细约束见
 [ADR-0005：同时支持自包含桌面与远程服务部署](docs/adr/0005-dual-deployment-topology.md)。
+两种桌面制品在构建时选择，不提供页面模式切换，具体见
+[ADR-0010：构建时选择桌面交付类型](docs/adr/0010-build-time-desktop-distributions.md)。
 
 ## 后端模块
 

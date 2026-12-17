@@ -6,6 +6,10 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "package:check": "node scripts/desktop-package.mjs check",
+    "package:verify": "node --test tests/desktop-package.test.mjs tests/desktop-build-guard.check.mjs",
+    "package:bundled": "node scripts/desktop-package.mjs bundled",
+    "package:client": "node scripts/desktop-package.mjs client",
     "test": "node --test tests/*.test.mjs",
     "preview": "vite preview",
     "tauri": "tauri"

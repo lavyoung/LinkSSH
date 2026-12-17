@@ -11,15 +11,26 @@ TypeScript、Vite、Tailwind CSS 4、Zustand 和 i18next 构建。
 
 ## 目标部署模式
 
-桌面客户端必须支持两种显式运行方式：
+桌面客户端在构建时选择两种独立交付类型，详见 ADR-0010：
 
 - 本地模式：Tauri 启动并监督安装包内置的 Java 后端，通过环回随机端口连接，
   非敏感数据由 Java 后端保存到本机 SQLite。
-- 远程模式：客户端连接用户配置的 LinkSSH Server，不启动本地 Java 后端。
+- 纯客户端包：只包含 React/Tauri，不包含 Java 后端、Runtime、SQLite JDBC 或
+  本地后端启动代码；服务端单独部署，地址通过外部部署配置提供。
 
 两种模式复用统一的 API Client、REST、SSE 和 WebSocket 契约，业务组件不得写死
-`localhost:8080` 或远程域名。完整安装包始终包含本地运行能力；远程连接失败时
-不得静默切换到本地模式，本地与远程数据首期也不自动同步。
+`localhost:8080` 或远程域名。一体包只使用其本地后端；纯客户端无本地后端，
+远程连接失败时不能回退本地。本地与远程数据首期不自动同步。
+
+制品类型不能通过页面或运行时配置切换。一体包的 Endpoint 来自原生启动发现，
+纯客户端的 Endpoint 来自外部服务 URL 配置，不为此新增设置页。远程服务根 URL
+保留合法反向代理路径前缀，认证材料独立管理。
+
+打包入口已固定：`npm run package:bundled` 和 `npm run package:client`，两者
+拥有独立 Tauri 配置、资源清单、安装标识和 target 目录。纯客户端不编译本地后端
+模块，不包含 JAR/Runtime；一体包资源缺失则预检拒绝。详见
+[打包说明](packaging/README.md)，校验执行 `npm run package:check` 与
+`npm run package:verify`。完整安装包运行及外部服务配置读取仍待相应教程验收。
 
 当前已实现基于 fetch 的请求入口和主机查询、创建、完整更新与删除 API，开发环境的 /api 经 Vite 转发至
 用户配置的 127.0.0.1:8081。VITE_API_BASE_URL 可显式指定非敏感服务地址。
@@ -31,6 +42,30 @@ TypeScript、Vite、Tailwind CSS 4、Zustand 和 i18next 构建。
 编辑回填、更新后刷新持久化及中英文；不修改用户现有数据库。
 Vite 代理仅用于开发；安装包的本地后端生命周期和 Endpoint 发现/选择尚未实现，
 继续按 ADR-0005 和 PROJECT_PLAN 的 P0.4、P1.2 落地。
+
+本地 API 的 Java 入口已实现来源检查、受限 CORS 及令牌认证，尚未接入桌面启动。
+原生 LocalApiSessionToken 已由用户实现：getrandom 0.4.3 与 zeroize 1.9.2，生成
+并管理 32 字节令牌，通过受控写入通道发送 LSAS/version/token 帧。cargo check
+--locked 通过；七项原生测试通过，覆盖部分写入、错误保留及禁止重放。
+LocalBackendProcess 已手写，启动受控 Java 子进程并发送帧，负责初始化失败及
+所有权丢弃的回收。已复现并修复本机 JDK 21 对 std::fs::canonicalize 产生的
+\\?\ JAR 路径报主类加载失败：直接依赖 dunce 1.0.5，以 dunce::canonicalize
+解析启动路径，Cargo.lock 已同步。cargo check 及 --locked 两套原生专项全部
+通过，共十三项（进程六项、启动帧七项），包含带空格路径、进程回收及隔离。
+测试只启动专用 Java fixture，不访问个人数据库或密钥链。
+进程对象尚未接入 run，不代表服务就绪、Endpoint 发现、前端认证或安装包已完成。
+正常退出优雅关闭与有界就绪检测另行验收。
+
+Java 就绪发送端已完成并通过十二项专项及依赖回归：所属上下文的就绪事件经
+stdout 发送 LSRD/version/port 七字节帧，普通日志输出到 stderr。当前教程新增
+local_backend_ready 模块，按绝对启动截止时间读取并严格校验，返回固定环回地址；
+用户已新增读取模块及声明，尚未核验；现有进程对象的 stdout 仍继承，管道化与
+调用方失败回收随后接入。
+不能把当前 spawn 返回视为 HTTP 已可用。协议由 ADR-0005 和 PROJECT_PLAN 管控。
+
+双制品配置已完成，纯客户端开发二进制构建通过；随后继续一体包的就绪读取
+验收及统一请求层装配，纯客户端外部服务配置读取另行接入。不新增模式设置页，
+现有 VITE_API_BASE_URL 仍是开发入口，远程安全链路尚未完成。
 
 ## 环境要求
 

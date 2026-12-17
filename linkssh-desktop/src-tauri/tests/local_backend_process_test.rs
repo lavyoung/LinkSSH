@@ -1,0 +1,186 @@
+// File::try_lock 与 Java FileLock 的互操作验证限定为当前 Windows 平台。
+#![cfg(all(windows, feature = "bundled-backend"))]
+
+#[path = "../src/local_api_session.rs"]
+mod local_api_session;
+#[path = "../src/local_backend_process.rs"]
+mod local_backend_process;
+
+use local_backend_process::LocalBackendProcess;
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[test]
+fn rejects_missing_paths_and_directories_without_launching() {
+    let directory = TestDirectory::new();
+    let file = directory.path.join("placeholder.jar");
+    fs::write(&file, b"test placeholder").unwrap();
+    let missing = directory.path.join("missing");
+    for (java, jar, expected) in [
+        (&missing, &file, io::ErrorKind::NotFound),
+        (&file, &missing, io::ErrorKind::NotFound),
+        (&directory.path, &file, io::ErrorKind::InvalidInput),
+        (&file, &directory.path, io::ErrorKind::InvalidInput),
+    ] {
+        let error = match LocalBackendProcess::spawn(java, jar) {
+            Ok(_) => panic!("invalid launch paths must fail"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind(), expected);
+    }
+}
+
+#[test]
+fn preserves_operating_system_failure_for_non_executable_file() {
+    let directory = TestDirectory::new();
+    let file = directory.path.join("not executable.jar");
+    fs::write(&file, b"test placeholder").unwrap();
+    match LocalBackendProcess::spawn(&file, &file) {
+        Ok(_) => panic!("non-executable launch must fail"),
+        Err(error) => assert!(error.raw_os_error().is_some()),
+    }
+}
+
+#[test]
+fn sends_frame_and_eof_with_controlled_arguments_and_stops_idempotently() {
+    let fixture = Fixture::compile("running backend with spaces.jar");
+    let mut backend = LocalBackendProcess::spawn(&fixture.java, &fixture.jar).unwrap();
+    assert_ne!(backend.id(), 0);
+    fixture.await_report();
+    assert!(backend.try_wait().unwrap().is_none());
+    backend.stop().unwrap();
+    assert!(backend.try_wait().unwrap().is_some());
+    backend.stop().unwrap();
+    fixture.assert_lock_available();
+}
+
+#[test]
+fn releases_process_owned_file_lock_when_owner_is_dropped() {
+    let fixture = Fixture::compile("dropped backend.jar");
+    let backend = LocalBackendProcess::spawn(&fixture.java, &fixture.jar).unwrap();
+    fixture.await_report();
+    let monitor = fixture.open_lock();
+    assert!(monitor.try_lock().is_err(), "fixture must hold its lock while running");
+    drop(backend);
+    monitor.try_lock().expect("dropping the owner must reclaim its process");
+}
+
+#[test]
+fn preserves_natural_exit_status_and_allows_stopping_an_exited_process() {
+    let fixture = Fixture::compile("exit backend.jar");
+    let mut backend = LocalBackendProcess::spawn(&fixture.java, &fixture.jar).unwrap();
+    fixture.await_report();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(status) = backend.try_wait().unwrap() {
+            assert_eq!(status.code(), Some(7));
+            break;
+        }
+        assert!(Instant::now() < deadline, "fixture exit deadline");
+        thread::sleep(Duration::from_millis(20));
+    }
+    backend.stop().unwrap();
+    fixture.assert_lock_available();
+}
+
+#[test]
+fn stopping_one_owner_keeps_another_owned_process_running() {
+    let first = Fixture::compile("first backend.jar");
+    let second = Fixture::compile("second backend.jar");
+    let mut first_process = LocalBackendProcess::spawn(&first.java, &first.jar).unwrap();
+    let mut second_process = LocalBackendProcess::spawn(&second.java, &second.jar).unwrap();
+    first.await_report();
+    second.await_report();
+    assert_ne!(first_process.id(), second_process.id());
+    first_process.stop().unwrap();
+    assert!(first_process.try_wait().unwrap().is_some());
+    assert!(second_process.try_wait().unwrap().is_none());
+    first.assert_lock_available();
+    second_process.stop().unwrap();
+    second.assert_lock_available();
+}
+
+struct Fixture {
+    java: PathBuf,
+    jar: PathBuf,
+    _directory: TestDirectory,
+}
+
+impl Fixture {
+    fn compile(name: &str) -> Self {
+        let directory = TestDirectory::new();
+        let java_home = PathBuf::from(std::env::var_os("JAVA_HOME").expect("JAVA_HOME must identify JDK 21"));
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/LocalBackendFixture.java");
+        let javac = Command::new(java_home.join("bin/javac.exe"))
+            .args(["--release", "21", "-encoding", "UTF-8", "-d"])
+            .arg(&directory.path).arg(&source).output().expect("fixture javac");
+        assert!(javac.status.success(), "fixture compilation: {}", String::from_utf8_lossy(&javac.stderr));
+        let jar = directory.path.join(name);
+        let packaged = Command::new(java_home.join("bin/jar.exe"))
+            .arg("--create").arg("--file").arg(&jar)
+            .args(["--main-class", "LocalBackendFixture", "-C"])
+            .arg(&directory.path).arg("LocalBackendFixture.class").output().expect("fixture jar");
+        assert!(packaged.status.success(), "fixture packaging: {}", String::from_utf8_lossy(&packaged.stderr));
+        Self { java: java_home.join("bin/java.exe"), jar, _directory: directory }
+    }
+
+    fn await_report(&self) {
+        let path = PathBuf::from(format!("{}.report", self.jar.display()));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut last_report = String::new();
+        loop {
+            if let Ok(report) = fs::read_to_string(&path) {
+                if report == "frame=true\narguments=true\neof=true\n" {
+                    return;
+                }
+                // 写入与轮询并发，不把尚未写完的报告误判为协议失败。
+                last_report = report;
+            }
+            assert!(Instant::now() < deadline, "fixture protocol report deadline: {last_report}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn open_lock(&self) -> File {
+        let path = PathBuf::from(format!("{}.lock", self.jar.display()));
+        OpenOptions::new().read(true).write(true).open(path).unwrap()
+    }
+
+    fn assert_lock_available(&self) {
+        self.open_lock().try_lock().expect("exited process must release its resources");
+    }
+}
+
+struct TestDirectory {
+    parent: PathBuf,
+    path: PathBuf,
+}
+
+impl TestDirectory {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let parent = std::env::temp_dir().canonicalize().unwrap();
+        let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = parent.join(format!("linkssh-native-process-test-{}-{}-{}", std::process::id(), timestamp,
+            NEXT.fetch_add(1, Ordering::Relaxed)));
+        fs::create_dir(&path).unwrap();
+        Self { parent, path }
+    }
+}
+
+impl Drop for TestDirectory {
+    fn drop(&mut self) {
+        // 仅删除本测试直接创建的、位于已解析临时根目录下的专用目录。
+        if self.path.parent() == Some(self.parent.as_path())
+            && self.path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("linkssh-native-process-test-")) {
+            if let Err(error) = fs::remove_dir_all(&self.path) {
+                eprintln!("Native process fixture cleanup failed: {error}");
+            }
+        }
+    }
+}

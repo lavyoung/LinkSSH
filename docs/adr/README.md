@@ -43,6 +43,7 @@ ADR 编号一经使用不得重复。决策变化时新增 ADR，不重写历史
 | [0007](0007-error-handling-and-operational-logging.md) | 统一失败契约、诊断日志与协议错误映射 | Proposed |
 | [0008](0008-reusable-local-storage-support.md) | 提取可复用的本地文件安全与目录锁模块 | Accepted |
 | [0009](0009-host-enrollment-and-first-use-trust.md) | 主机离线配置、受控凭据录入与首次连接信任 | Accepted |
+| [0010](0010-build-time-desktop-distributions.md) | 构建时选择一体桌面包或纯客户端包 | Accepted |
 
 ## 模板
 
