@@ -1,10 +1,6 @@
 package com.lavyoung.ai.linkssh.host.internal.application;
 
-import com.lavyoung.ai.linkssh.host.CredentialReference;
-import com.lavyoung.ai.linkssh.host.HostId;
-import com.lavyoung.ai.linkssh.host.HostManagement;
-import com.lavyoung.ai.linkssh.host.SshEndpoint;
-import com.lavyoung.ai.linkssh.host.SshHostKeyFingerprint;
+import com.lavyoung.ai.linkssh.host.*;
 import com.lavyoung.ai.linkssh.host.internal.application.port.outbound.HostRepository;
 import com.lavyoung.ai.linkssh.host.internal.domain.Host;
 import com.lavyoung.ai.linkssh.host.internal.domain.HostKeyTrust;
@@ -19,17 +15,9 @@ import org.springframework.transaction.support.AbstractPlatformTransactionManage
 import org.springframework.transaction.support.DefaultTransactionStatus;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-import java.util.UUID;
+import java.util.*;
 
-import static org.junit.jupiter.api.Assertions.assertAll;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * 验证 {@link HostApplicationService} 通过 Spring 代理建立应用事务边界。
@@ -141,6 +129,78 @@ class HostApplicationTransactionTest {
         assertEquals(0, transactions.commitCount());
         assertEquals(1, transactions.rollbackCount());
         assertTrue(repository.findById(host.id()).isPresent());
+    }
+
+    @Test
+    void shouldAssociateWithinWriteTransactionAndCommit() {
+        var service = context.getBean(HostManagement.class);
+        var repository = context.getBean(RecordingHostRepository.class);
+        var transactions = context.getBean(RecordingTransactionManager.class);
+        var endpoint = new SshEndpoint("host.invalid", 22, "deploy");
+        var host = Host.create("Host", endpoint);
+        repository.seed(host);
+        var reference = new CredentialReference(UUID.randomUUID());
+        assertEquals(HostManagement.CredentialAssociationResult.ASSOCIATED,
+            service.associateCredential(new HostManagement.AssociateCredentialCommand(host.id(), endpoint, reference)));
+        assertTrue(repository.transactionActiveOnFind());
+        assertFalse(repository.transactionReadOnlyOnFind());
+        assertTrue(repository.transactionActiveOnSave());
+        assertFalse(repository.transactionReadOnlyOnSave());
+        assertEquals(1, transactions.commitCount());
+        assertEquals(0, transactions.rollbackCount());
+    }
+
+    @Test
+    void shouldRequestRollbackWhenAssociationSaveFails() {
+        var service = context.getBean(HostManagement.class);
+        var repository = context.getBean(RecordingHostRepository.class);
+        var transactions = context.getBean(RecordingTransactionManager.class);
+        var endpoint = new SshEndpoint("host.invalid", 22, "deploy");
+        var host = Host.create("Host", endpoint);
+        repository.seed(host);
+        repository.failOnSave();
+        assertThrows(IllegalStateException.class, () -> service.associateCredential(
+            new HostManagement.AssociateCredentialCommand(host.id(), endpoint,
+                new CredentialReference(UUID.randomUUID()))));
+        assertEquals(0, transactions.commitCount());
+        assertEquals(1, transactions.rollbackCount());
+    }
+
+    @Test
+    void shouldConfirmHostKeyWithinWriteTransactionAndCommit() {
+        var service = context.getBean(HostManagement.class);
+        var repository = context.getBean(RecordingHostRepository.class);
+        var transactions = context.getBean(RecordingTransactionManager.class);
+        var endpoint = new SshEndpoint("host.invalid", 22, "deploy");
+        var host = Host.create("Host", endpoint);
+        repository.seed(host);
+        assertEquals(HostManagement.HostKeyConfirmationResult.CONFIRMED,
+            service.confirmHostKey(new HostManagement.ConfirmHostKeyCommand(
+                host.id(), endpoint, "ssh-ed25519", FINGERPRINT)));
+        assertTrue(repository.transactionActiveOnFind());
+        assertFalse(repository.transactionReadOnlyOnFind());
+        assertTrue(repository.transactionActiveOnSave());
+        assertFalse(repository.transactionReadOnlyOnSave());
+        assertEquals(1, transactions.commitCount());
+        assertEquals(0, transactions.rollbackCount());
+    }
+
+    @Test
+    void shouldRequestRollbackWhenHostKeyConfirmationSaveFails() {
+        var service = context.getBean(HostManagement.class);
+        var repository = context.getBean(RecordingHostRepository.class);
+        var transactions = context.getBean(RecordingTransactionManager.class);
+        var endpoint = new SshEndpoint("host.invalid", 22, "deploy");
+        var host = Host.create("Host", endpoint);
+        repository.seed(host);
+        repository.failOnSave();
+        assertThrows(IllegalStateException.class,
+            () -> service.confirmHostKey(new HostManagement.ConfirmHostKeyCommand(
+                host.id(), endpoint, "ssh-ed25519", FINGERPRINT)));
+        assertTrue(repository.transactionActiveOnSave());
+        assertFalse(repository.transactionReadOnlyOnSave());
+        assertEquals(0, transactions.commitCount());
+        assertEquals(1, transactions.rollbackCount());
     }
 
     private HostManagement.CreateCommand createCommand() {

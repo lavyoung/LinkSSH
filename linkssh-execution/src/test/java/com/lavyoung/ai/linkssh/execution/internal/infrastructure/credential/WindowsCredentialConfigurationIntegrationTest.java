@@ -1,9 +1,11 @@
 package com.lavyoung.ai.linkssh.execution.internal.infrastructure.credential;
 
+import com.lavyoung.ai.linkssh.execution.SshCredentialManagement;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.PasswordCredentialMaterial;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshCredentialResolverPort;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshCredentialStorePort;
 import com.lavyoung.ai.linkssh.host.CredentialReference;
+import com.lavyoung.ai.linkssh.host.HostManagement;
 import com.lavyoung.ai.linkssh.localstorage.ExclusiveDirectoryLock;
 import com.lavyoung.ai.linkssh.localstorage.OwnerOnlyFileAccess;
 import org.junit.jupiter.api.Test;
@@ -19,11 +21,7 @@ import java.util.Arrays;
 import java.util.Map;
 import java.util.UUID;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * 验证 Execution 配置将真实 Windows 密钥链与加密文件组合为同一存储 Bean。
@@ -54,6 +52,7 @@ class WindowsCredentialConfigurationIntegrationTest {
                 var store = context.getBean(SshCredentialStorePort.class);
                 assertSame(store, context.getBean(SshCredentialResolverPort.class));
                 assertEquals(1, context.getBeansOfType(SshCredentialStorePort.class).size());
+                assertEquals(1, context.getBeansOfType(SshCredentialManagement.class).size());
                 try (var material = new PasswordCredentialMaterial(new char[0])) {
                     store.store(reference, material);
                 }
@@ -102,6 +101,7 @@ class WindowsCredentialConfigurationIntegrationTest {
                 "test-credential-properties", Map.of("linkssh.credentials.namespace", namespace)
             ));
             context.registerBean("linkSshCredentialDirectory", Path.class, () -> directory);
+            context.registerBean(HostManagement.class, () -> org.mockito.Mockito.mock(HostManagement.class));
             context.register(WindowsCredentialConfiguration.class);
             context.refresh();
             return context;

@@ -23,6 +23,13 @@
 
 ## 公开 API
 
+新增 `SshCredentialManagement` 提供密码保存和受控删除：由后端生成引用，复用既有
+加密存储，不返回秘密正文、不关联主机。调用方清理原数组，应用用例关闭内部
+材料，存储异常原样传播且不自动重试；Windows Profile 已装配该门面。
+configurePassword 已编排保存与 Host 关联：已知拒绝补偿本次新引用，关联结果未知
+不自动删除或重试，补偿失败保留 cause。13 个纯应用测试和一个真实 Windows
+装配测试通过，HTTP 密码入口和真实登录链路仍未交付。
+
 当前公开契约放置在：
 
 ```text
@@ -48,6 +55,30 @@ com.lavyoung.ai.linkssh.execution
 
 SSH 客户端出站端口 `SshSessionPort` 位于内部应用层，只负责连接、断开和
 状态查询，不属于其他模块可以直接调用的公开 API。
+
+首次信任使用内部 `SshHostKeyProbePort` 和 `ApacheMinaHostKeyProbeAdapter` 观察
+服务器公钥；观察结果不代表信任，尚未装配到 HTTP。用户已修正等待单位，
+三个端口测试和三个回环集成测试全部通过，覆盖公钥读取且不认证、连接关闭、
+容量拒绝、中断传播及静默对端等待上限。Execution 回归 202 项，零失败，两项
+POSIX 条件跳过。
+
+内部 `HostKeyConfirmationRegistry` 已由用户手写，暂存有界、限时的公钥观察结果，
+绑定受控调用者会话和主机，提供单次消费。用户已修正碰撞检查并删除无用导入，
+九个专项测试及 17 项 Modulith/ArchUnit 检查全部通过。该记录不持久化，
+不自行建立信任，后续应用用例再核对当前配置并通过 Host 公开 API 保存。
+
+公开 `SshHostKeyManagement` 已由用户完成，收拢探测和确认契约，公开层使用项目
+自有的命令与结果；探测故障保留内部 cause，不序列化异常链。六项契约测试通过。
+`SshHostKeyApplicationService` 已由用户实现，编排探测前后快照检查、确认标识
+签发与消费及 Host 信任保存。18 项应用专项测试通过，覆盖失败传播、并发消费、
+保存失败不重试、中断及日志标识脱敏；Execution 回归 235 项、零失败、两项条件
+跳过，17 项架构检查通过。测试使用 Host/Probe 替身，不代表真实登录全链路验收。
+
+`internal.infrastructure.ssh.SshHostKeyConfiguration` 已由用户完成，在
+`local-windows` Profile 下单例装配探测端口与信任门面。五个专项测试通过，验证
+无需凭据解析器、Profile/依赖/单例、回环探测不认证和确认状态的容器生命周期。
+Host 使用公开门面替身；受保护 HTTP 和前端尚未接入。受影响 Reactor 测试通过，
+Execution 当前 240 项、两项条件跳过，Bootstrap 96 项通过。
 
 `SshSessionConfiguration` 在 `local-windows` Profile 下创建现有
 `ApacheMinaSshSessionAdapter`，只注入 `SshCredentialResolverPort`，由 Spring

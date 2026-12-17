@@ -25,10 +25,7 @@ public final class PasswordCredentialMaterial implements SshCredentialMaterial {
      * @throws NullPointerException 当密码数组为 {@code null} 时抛出
      */
     public PasswordCredentialMaterial(char[] password) {
-        this.password = Objects.requireNonNull(
-            password,
-            "SSH password must not be null"
-        ).clone();
+        this.password = Objects.requireNonNull(password, "SSH password must not be null").clone();
     }
 
     /**

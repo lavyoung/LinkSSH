@@ -70,6 +70,20 @@ linkssh-bootstrap
 - 测试必须覆盖该配置，不得向用户实际数据目录写入测试数据库
 - SQLite 外键校验、忙等待超时和 WAL 模式由组合根统一启用
 
+接入凭据录入和主机信任 HTTP 前，先按 ADR-0005 在 `application-local-windows.yml`
+收紧 `server.address` 为 `127.0.0.1`，源配置、重新打包及实际环回监听已完成核验。
+开发端口继续沿用通用配置的 `8081`，对应 Vite 的环回代理；随机端口发现和受控
+IPC 随 Tauri 生命周期实施。环回监听不能替代认证与来源校验，这两项仍待实现。
+
+下一教程块由用户实现包内 `LinkSshLocalApiSession`，只保留受控启动令牌的摘要，
+校验有效期并在成功后返回后端生成的调用者会话 UUID；最长有效期 30 分钟，错误
+令牌不关闭合法会话，到期或关闭后清理摘要。它是 Bootstrap 技术对象，不进入
+业务模块或 shared-kernel。输入通道、HTTP Filter 和客户端认证尚未实现。
+
+使用可执行 JAR 启动时，修改源码配置不会更新正在运行的制品。需先在原终端停止
+旧服务，执行 `mvn -pl linkssh-bootstrap -am package`，再以 `local-windows` Profile
+启动新 JAR，并检查实际监听地址。仅重启旧 JAR 仍会读取其原有打包配置。
+
 ## 本地持久化装配
 
 `LinkSshDatabaseConfiguration` 只负责部署相关的数据源创建，不包含 Host 业务

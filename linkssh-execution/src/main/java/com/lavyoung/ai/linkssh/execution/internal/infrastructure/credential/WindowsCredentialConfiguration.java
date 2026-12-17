@@ -1,6 +1,9 @@
 package com.lavyoung.ai.linkssh.execution.internal.infrastructure.credential;
 
+import com.lavyoung.ai.linkssh.execution.SshCredentialManagement;
+import com.lavyoung.ai.linkssh.execution.internal.application.SshCredentialApplicationService;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshCredentialStorePort;
+import com.lavyoung.ai.linkssh.host.HostManagement;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -55,5 +58,18 @@ public class WindowsCredentialConfiguration {
     SshCredentialStorePort sshCredentialStorePort(@Qualifier("linkSshCredentialDirectory") Path directory,
                                                   CredentialEncryptionKeyStore keyStore) {
         return new AesGcmCredentialFileStore(directory, keyStore);
+    }
+
+    /**
+     * 装配供其他模块调用的凭据管理门面。
+     *
+     * @param credentialStore 已装配的受控凭据存储
+     * @return 凭据管理应用用例
+     * @throws NullPointerException 当存储端口为空时抛出
+     */
+    @Bean
+    SshCredentialManagement sshCredentialManagement(SshCredentialStorePort credentialStore,
+                                                    HostManagement hostManagement) {
+        return new SshCredentialApplicationService(credentialStore, hostManagement);
     }
 }

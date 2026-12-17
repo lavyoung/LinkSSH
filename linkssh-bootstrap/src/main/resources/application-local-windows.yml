@@ -1,3 +1,6 @@
+server:
+  address: 127.0.0.1
+
 linkssh:
   credentials:
     directory: ${LINKSSH_CREDENTIAL_DIRECTORY:${user.home}/.linkssh/credentials}
