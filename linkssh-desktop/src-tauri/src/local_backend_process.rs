@@ -1,5 +1,6 @@
 use crate::local_api_session::LocalApiSessionToken;
 use crate::local_backend_ready::receive_ready_address;
+use std::ffi::OsString;
 use std::io;
 use std::net::SocketAddrV4;
 use std::path::Path;
@@ -13,39 +14,46 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-/// 持有当前一体包创建的 Java 后端及其认证令牌。
+/// 持有一体包创建的 Java 后端及其认证令牌。
 ///
-/// 初始化失败或对象正常销毁时，尝试终止并回收该进程。
+/// 初始化失败或对象正常销毁时，尝试回收当前子进程。
 /// 本模块仅在 bundled-backend feature 下编译。
 pub(crate) struct LocalBackendProcess {
-    /// 当前实例创建并负责回收的 Java 子进程。
+    /// 当前实例拥有的 Java 子进程。
     child: Child,
 
-    /// 与本次后端启动绑定的本地 API 会话令牌。
+    /// 与本次后端启动绑定的认证令牌。
     session_token: LocalApiSessionToken,
 }
 
 impl LocalBackendProcess {
-    /// 启动本地后端，发送令牌并等待就绪通知。
+    /// 启动后端，发送令牌并等待就绪通知。
     ///
-    /// java_executable 和 backend_jar 来自可信原生装配，
-    /// 不接受前端任意指定。
+    /// java_executable 和 backend_jar 来自可信安装资源。
+    /// application_data_directory 为原生组合根提供的绝对数据目录，
+    /// 不接受前端指定，不自动迁移已有开发数据。
     ///
-    /// 返回进程所有者及本次就绪通知报告的环回地址。
-    /// 返回前检查进程尚未退出，但不保证后续持续存活，
-    /// 也不代替 HTTP 认证验证。
+    /// 返回进程所有者和本次报告的环回地址。
+    /// 该结果不代替后续 HTTP 认证验证及持续退出监测。
     ///
     /// # Errors
     ///
-    /// 路径、随机源、进程创建、启动帧或就绪读取失败时，
-    /// 保留并传播原始 I/O 错误。
+    /// 数据根目录不是绝对路径时返回 InvalidInput。
+    /// 路径、目录创建、进程或协议失败时传播原始 I/O 错误。
     /// 超时返回 TimedOut，返回前已退出返回 ConnectionAborted。
-    /// 已创建的进程由对象销毁逻辑回收。
     pub(crate) fn spawn(
         java_executable: &Path,
         backend_jar: &Path,
+        application_data_directory: &Path,
     ) -> io::Result<(Self, SocketAddrV4)> {
         let deadline = Instant::now() + STARTUP_TIMEOUT;
+
+        if !application_data_directory.is_absolute() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Application data directory must be absolute",
+            ));
+        }
 
         // 避免 Windows verbatim 路径影响 JAR 主类加载。
         let java_executable = dunce::canonicalize(java_executable)?;
@@ -58,6 +66,15 @@ impl LocalBackendProcess {
             ));
         }
 
+        std::fs::create_dir_all(application_data_directory)?;
+        let data_root = dunce::canonicalize(application_data_directory)?;
+
+        let mut storage_argument = OsString::from("--linkssh.storage.directory=");
+        storage_argument.push(data_root.join("data"));
+
+        let mut credentials_argument = OsString::from("--linkssh.credentials.directory=");
+        credentials_argument.push(data_root.join("credentials"));
+
         let session_token = LocalApiSessionToken::generate()?;
         check_startup_deadline(deadline)?;
 
@@ -68,6 +85,8 @@ impl LocalBackendProcess {
             .arg("--spring.profiles.active=local-windows")
             .arg("--server.address=127.0.0.1")
             .arg("--server.port=0")
+            .arg(storage_argument)
+            .arg(credentials_argument)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
@@ -129,19 +148,18 @@ impl LocalBackendProcess {
     ///
     /// # Errors
     ///
-    /// 无法查询进程状态时返回原始 I/O 错误。
+    /// 无法查询状态时传播原始 I/O 错误。
     pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         self.child.try_wait()
     }
 
     /// 强制终止并回收当前子进程。
     ///
-    /// 用于初始化失败或最终清理。
-    /// 正常退出的优雅关闭协议后续接入。
+    /// 用于初始化失败或最终清理，正常退出的优雅关闭后续接入。
     ///
     /// # Errors
     ///
-    /// 查询、终止或等待失败时返回原始 I/O 错误。
+    /// 查询、终止或等待失败时传播原始 I/O 错误。
     pub(crate) fn stop(&mut self) -> io::Result<()> {
         if self.child.try_wait()?.is_some() {
             return Ok(());

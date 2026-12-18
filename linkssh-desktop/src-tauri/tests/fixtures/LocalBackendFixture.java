@@ -21,9 +21,12 @@ public final class LocalBackendFixture {
             Arrays.fill(frame, (byte) 0);
         }
         boolean eof = System.in.read() == -1;
+        Path dataRoot = jar.getParent().resolve("应用 数据");
         boolean arguments = Arrays.equals(args, new String[] {
-                "--spring.profiles.active=local-windows", "--server.address=127.0.0.1", "--server.port=0"
-        });
+                "--spring.profiles.active=local-windows", "--server.address=127.0.0.1", "--server.port=0",
+                "--linkssh.storage.directory=" + dataRoot.resolve("data"),
+                "--linkssh.credentials.directory=" + dataRoot.resolve("credentials")
+        }) && Files.isDirectory(dataRoot);
         try (FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
              FileLock lock = channel.lock()) {
             Files.writeString(report, "frame=" + valid + "\narguments=" + arguments + "\neof=" + eof + "\n");

@@ -29,7 +29,7 @@ fn rejects_missing_paths_and_directories_without_launching() {
         (&directory.path, &file, io::ErrorKind::InvalidInput),
         (&file, &directory.path, io::ErrorKind::InvalidInput),
     ] {
-        let error = match LocalBackendProcess::spawn(java, jar) {
+        let error = match LocalBackendProcess::spawn(java, jar, &directory.path.join("application")) {
             Ok(_) => panic!("invalid launch paths must fail"),
             Err(error) => error,
         };
@@ -42,7 +42,7 @@ fn preserves_operating_system_failure_for_non_executable_file() {
     let directory = TestDirectory::new();
     let file = directory.path.join("not executable.jar");
     fs::write(&file, b"test placeholder").unwrap();
-    match LocalBackendProcess::spawn(&file, &file) {
+    match LocalBackendProcess::spawn(&file, &file, &directory.path.join("application")) {
         Ok(_) => panic!("non-executable launch must fail"),
         Err(error) => assert!(error.raw_os_error().is_some()),
     }
@@ -51,7 +51,7 @@ fn preserves_operating_system_failure_for_non_executable_file() {
 #[test]
 fn sends_frame_and_eof_with_controlled_arguments_and_stops_idempotently() {
     let fixture = Fixture::compile("running backend with spaces.jar");
-    let (mut backend, address) = LocalBackendProcess::spawn(&fixture.java, &fixture.jar).unwrap();
+    let (mut backend, address) = LocalBackendProcess::spawn(&fixture.java, &fixture.jar, &fixture.data_root()).unwrap();
     assert_eq!(address.to_string(), "127.0.0.1:49152");
     assert_ne!(backend.id(), 0);
     fixture.await_report();
@@ -65,7 +65,7 @@ fn sends_frame_and_eof_with_controlled_arguments_and_stops_idempotently() {
 #[test]
 fn releases_process_owned_file_lock_when_owner_is_dropped() {
     let fixture = Fixture::compile("dropped backend.jar");
-    let (backend, _) = LocalBackendProcess::spawn(&fixture.java, &fixture.jar).unwrap();
+    let (backend, _) = LocalBackendProcess::spawn(&fixture.java, &fixture.jar, &fixture.data_root()).unwrap();
     fixture.await_report();
     let monitor = fixture.open_lock();
     assert!(monitor.try_lock().is_err(), "fixture must hold its lock while running");
@@ -76,7 +76,7 @@ fn releases_process_owned_file_lock_when_owner_is_dropped() {
 #[test]
 fn preserves_natural_exit_status_and_allows_stopping_an_exited_process() {
     let fixture = Fixture::compile("exit backend.jar");
-    let (mut backend, _) = LocalBackendProcess::spawn(&fixture.java, &fixture.jar).unwrap();
+    let (mut backend, _) = LocalBackendProcess::spawn(&fixture.java, &fixture.jar, &fixture.data_root()).unwrap();
     fixture.await_report();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -95,8 +95,8 @@ fn preserves_natural_exit_status_and_allows_stopping_an_exited_process() {
 fn stopping_one_owner_keeps_another_owned_process_running() {
     let first = Fixture::compile("first backend.jar");
     let second = Fixture::compile("second backend.jar");
-    let (mut first_process, _) = LocalBackendProcess::spawn(&first.java, &first.jar).unwrap();
-    let (mut second_process, _) = LocalBackendProcess::spawn(&second.java, &second.jar).unwrap();
+    let (mut first_process, _) = LocalBackendProcess::spawn(&first.java, &first.jar, &first.data_root()).unwrap();
+    let (mut second_process, _) = LocalBackendProcess::spawn(&second.java, &second.jar, &second.data_root()).unwrap();
     first.await_report();
     second.await_report();
     assert_ne!(first_process.id(), second_process.id());
@@ -111,7 +111,7 @@ fn stopping_one_owner_keeps_another_owned_process_running() {
 #[test]
 fn rejects_invalid_readiness_and_reclaims_the_process_before_returning() {
     let fixture = Fixture::compile("invalid readiness.jar");
-    match LocalBackendProcess::spawn(&fixture.java, &fixture.jar) {
+    match LocalBackendProcess::spawn(&fixture.java, &fixture.jar, &fixture.data_root()) {
         Ok(_) => panic!("invalid readiness must fail"),
         Err(error) => assert_eq!(error.kind(), io::ErrorKind::InvalidData),
     }
@@ -122,7 +122,7 @@ fn rejects_invalid_readiness_and_reclaims_the_process_before_returning() {
 #[test]
 fn rejects_exit_without_readiness_and_reclaims_resources() {
     let fixture = Fixture::compile("no-ready backend.jar");
-    match LocalBackendProcess::spawn(&fixture.java, &fixture.jar) {
+    match LocalBackendProcess::spawn(&fixture.java, &fixture.jar, &fixture.data_root()) {
         Ok(_) => panic!("early exit must fail"),
         Err(error) => assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof),
     }
@@ -134,7 +134,7 @@ fn rejects_exit_without_readiness_and_reclaims_resources() {
 fn enforces_real_startup_budget_and_reclaims_blocked_process() {
     let fixture = Fixture::compile("timeout backend.jar");
     let started = Instant::now();
-    match LocalBackendProcess::spawn(&fixture.java, &fixture.jar) {
+    match LocalBackendProcess::spawn(&fixture.java, &fixture.jar, &fixture.data_root()) {
         Ok(_) => panic!("missing readiness must time out"),
         Err(error) => assert_eq!(error.kind(), io::ErrorKind::TimedOut),
     }
@@ -144,6 +144,39 @@ fn enforces_real_startup_budget_and_reclaims_blocked_process() {
     fixture.assert_lock_available();
 }
 
+#[test]
+fn rejects_relative_data_root_before_creating_any_application_directory() {
+    let fixture = Fixture::compile("relative rejected.jar");
+    match LocalBackendProcess::spawn(&fixture.java, &fixture.jar, Path::new("relative-application-data")) {
+        Ok(_) => panic!("relative data directory must fail"),
+        Err(error) => assert_eq!(error.kind(), io::ErrorKind::InvalidInput),
+    }
+    assert!(!fixture.data_root().exists());
+    assert!(!PathBuf::from(format!("{}.report", fixture.jar.display())).exists());
+}
+
+#[test]
+fn rejects_file_as_data_root_without_overwriting_it_or_launching() {
+    let fixture = Fixture::compile("file root rejected.jar");
+    fs::write(fixture.data_root(), b"existing test data").unwrap();
+    assert!(LocalBackendProcess::spawn(&fixture.java, &fixture.jar, &fixture.data_root()).is_err());
+    assert_eq!(fs::read(fixture.data_root()).unwrap(), b"existing test data");
+    assert!(!PathBuf::from(format!("{}.report", fixture.jar.display())).exists());
+}
+
+#[test]
+fn preserves_existing_data_and_leaves_credential_creation_to_java() {
+    let fixture = Fixture::compile("existing data.jar");
+    fs::create_dir(fixture.data_root()).unwrap();
+    let marker = fixture.data_root().join("existing.txt");
+    fs::write(&marker, b"existing test data").unwrap();
+    let (mut backend, _) = LocalBackendProcess::spawn(&fixture.java, &fixture.jar, &fixture.data_root()).unwrap();
+    fixture.await_report();
+    assert_eq!(fs::read(marker).unwrap(), b"existing test data");
+    assert!(!fixture.data_root().join("credentials").exists());
+    backend.stop().unwrap();
+}
+
 struct Fixture {
     java: PathBuf,
     jar: PathBuf,
@@ -151,6 +184,10 @@ struct Fixture {
 }
 
 impl Fixture {
+    fn data_root(&self) -> PathBuf {
+        self._directory.path.join("应用 数据")
+    }
+
     fn compile(name: &str) -> Self {
         let directory = TestDirectory::new();
         let java_home = PathBuf::from(std::env::var_os("JAVA_HOME").expect("JAVA_HOME must identify JDK 21"));

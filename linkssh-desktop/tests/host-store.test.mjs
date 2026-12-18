@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createServer } from "vite";
+import {createServer} from "vite";
 
 // Vite 负责解析项目已有的 TS 和 import.meta.env，不引入额外测试框架。
 test("主机列表请求、选择与失败恢复", async (t) => {
@@ -37,13 +37,17 @@ test("主机列表请求、选择与失败恢复", async (t) => {
             reset();
             let calls = 0;
             let complete;
+            let notifyStarted;
+            const started = new Promise(resolve => { notifyStarted = resolve; });
             globalThis.fetch = () => {
                 calls++;
+                notifyStarted();
                 return new Promise((resolve) => { complete = resolve; });
             };
 
             const pending = store.getState().loadHosts();
             await store.getState().loadHosts();
+            await started;
             assert.equal(calls, 1);
             assert.equal(store.getState().loadState.status, "loading");
             complete(Response.json([]));
