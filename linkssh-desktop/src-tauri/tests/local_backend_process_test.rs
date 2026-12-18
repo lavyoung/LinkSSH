@@ -177,6 +177,51 @@ fn preserves_existing_data_and_leaves_credential_creation_to_java() {
     backend.stop().unwrap();
 }
 
+#[test]
+fn authorization_header_is_available_only_while_owned_process_runs() {
+    let fixture = Fixture::compile("authorization running.jar");
+    let (mut backend, _) = LocalBackendProcess::spawn(&fixture.java, &fixture.jar, &fixture.data_root()).unwrap();
+    let header = backend.authorization_header().unwrap();
+    assert_eq!(header.len(), 71);
+    assert!(header.starts_with("Bearer "));
+    backend.stop().unwrap();
+    match backend.authorization_header() {
+        Ok(_) => panic!("stopped backend must reject authorization access"),
+        Err(error) => assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted),
+    }
+}
+
+#[test]
+fn authorization_header_is_rejected_after_natural_exit() {
+    let fixture = Fixture::compile("exit authorization.jar");
+    let (mut backend, _) = LocalBackendProcess::spawn(&fixture.java, &fixture.jar, &fixture.data_root()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while backend.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "fixture exit deadline");
+        thread::sleep(Duration::from_millis(20));
+    }
+    match backend.authorization_header() {
+        Ok(_) => panic!("exited backend must reject authorization access"),
+        Err(error) => assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted),
+    }
+}
+
+#[test]
+fn authorization_headers_are_owned_by_independent_process_sessions() {
+    let first = Fixture::compile("first authorization.jar");
+    let second = Fixture::compile("second authorization.jar");
+    let (mut a, _) = LocalBackendProcess::spawn(&first.java, &first.jar, &first.data_root()).unwrap();
+    let (mut b, _) = LocalBackendProcess::spawn(&second.java, &second.jar, &second.data_root()).unwrap();
+    let first_header = a.authorization_header().unwrap();
+    let repeated = a.authorization_header().unwrap();
+    let second_header = b.authorization_header().unwrap();
+    assert!(first_header.as_bytes() == repeated.as_bytes());
+    assert!(first_header.as_bytes() != second_header.as_bytes());
+    a.stop().unwrap();
+    assert!(b.authorization_header().is_ok());
+    b.stop().unwrap();
+}
+
 struct Fixture {
     java: PathBuf,
     jar: PathBuf,
