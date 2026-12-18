@@ -1,11 +1,8 @@
 package com.lavyoung.ai.linkssh;
 
-import com.lavyoung.ai.linkssh.execution.SshConnectionFailure;
-import com.lavyoung.ai.linkssh.execution.SshConnectionResult;
-import com.lavyoung.ai.linkssh.execution.SshSessionId;
-import com.lavyoung.ai.linkssh.execution.SshSessionManagement;
-import com.lavyoung.ai.linkssh.execution.SshSessionStatus;
+import com.lavyoung.ai.linkssh.execution.*;
 import com.lavyoung.ai.linkssh.host.HostManagement;
+import com.lavyoung.ai.linkssh.interfaces.internal.rest.ssh.SshSessionController;
 import jakarta.servlet.ServletException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -18,11 +15,11 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ComponentScan;
+import org.springframework.context.annotation.FilterType;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockServletContext;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
-import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.context.support.AnnotationConfigWebApplicationContext;
 import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 import tools.jackson.databind.json.JsonMapper;
@@ -31,21 +28,10 @@ import java.time.Duration;
 import java.util.Optional;
 import java.util.UUID;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
-import static org.mockito.Mockito.when;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -291,7 +277,7 @@ class SshSessionHttpTest {
     @TestConfiguration(proxyBeanMethods = false)
     @EnableWebMvc
     @ComponentScan(basePackages = "com.lavyoung.ai.linkssh.interfaces", useDefaultFilters = false,
-        includeFilters = @ComponentScan.Filter(RestController.class))
+        includeFilters = @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE, classes = SshSessionController.class))
     static class HttpTestConfiguration {
 
         @Bean

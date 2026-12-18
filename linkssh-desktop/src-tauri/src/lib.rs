@@ -2,6 +2,8 @@ mod backend_authorization;
 mod backend_endpoint;
 
 #[cfg(feature = "bundled-backend")]
+mod local_api_protocol;
+#[cfg(feature = "bundled-backend")]
 mod local_api_session;
 #[cfg(feature = "bundled-backend")]
 mod local_backend_process;

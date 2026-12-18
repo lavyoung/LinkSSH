@@ -12,6 +12,9 @@ import org.springframework.stereotype.Component;
 import java.io.*;
 import java.util.Objects;
 
+import static com.lavyoung.ai.linkssh.session.LocalApiProtocol.READY_MAGIC;
+import static com.lavyoung.ai.linkssh.session.LocalApiProtocol.READY_VERSION;
+
 /**
  * 在本地后端启动就绪后，通过受控标准输出发布实际端口。
  *
@@ -24,16 +27,6 @@ import java.util.Objects;
 @Component
 @Profile("local-windows")
 final class LinkSshLocalApiReadySignal implements ApplicationListener<ApplicationReadyEvent> {
-
-    /**
-     * 四字节 ASCII 标识 LSRD。
-     */
-    private static final int MAGIC = 0x4C535244;
-
-    /**
-     * 当前就绪协议版本。
-     */
-    private static final int VERSION = 1;
 
     /**
      * 当前组件所属的应用上下文。
@@ -105,8 +98,8 @@ final class LinkSshLocalApiReadySignal implements ApplicationListener<Applicatio
         publicationAttempted = true;
         try {
             DataOutputStream frame = new DataOutputStream(output);
-            frame.writeInt(MAGIC);
-            frame.writeByte(VERSION);
+            frame.writeInt(READY_MAGIC);
+            frame.writeByte(READY_VERSION);
             frame.writeShort(port);
             frame.flush();
         } catch (IOException e) {

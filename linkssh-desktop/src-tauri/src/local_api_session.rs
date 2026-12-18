@@ -1,18 +1,9 @@
+use crate::local_api_protocol::{
+    AUTHORIZATION_LENGTH, AUTHORIZATION_PREFIX, STARTUP_MAGIC, STARTUP_VERSION, TOKEN_LENGTH,
+};
 use std::fmt::Write as _;
 use std::io::{self, Write};
 use zeroize::Zeroizing;
-
-/// 本地 API 启动令牌的固定字节长度。
-const TOKEN_LENGTH: usize = 32;
-
-/// 与 Java 启动帧解析器一致的协议标识。
-const STARTUP_MAGIC: &[u8; 4] = b"LSAS";
-
-/// 当前启动帧版本。
-const STARTUP_VERSION: u8 = 1;
-
-/// Bearer 前缀与六十四位十六进制正文的总长度。
-const AUTHORIZATION_LENGTH: usize = 7 + TOKEN_LENGTH * 2;
 
 /// 持有一次本地 API 会话使用的启动令牌。
 ///
@@ -79,7 +70,7 @@ impl LocalApiSessionToken {
     pub(crate) fn authorization_header(&self) -> Zeroizing<String> {
         let mut header = Zeroizing::new(String::with_capacity(AUTHORIZATION_LENGTH));
 
-        header.push_str("Bearer ");
+        header.push_str(AUTHORIZATION_PREFIX);
 
         for byte in self.token.iter() {
             write!(&mut *header, "{byte:02x}").expect("Writing to an in-memory string cannot fail");

@@ -6,6 +6,8 @@ import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.util.Objects;
 
+import static com.lavyoung.ai.linkssh.session.LocalApiProtocol.*;
+
 /**
  * 从受控父进程管道等待本地后端关闭指令。
  *
@@ -15,21 +17,6 @@ import java.util.Objects;
  * @since 0.1.0
  */
 public final class LinkSshLocalApiShutdownInput {
-
-    /**
-     * 四字节 ASCII 标识 LSSD，按大端序读取。
-     */
-    private static final int MAGIC = 0x4C535344;
-
-    /**
-     * 当前关闭协议版本。
-     */
-    private static final byte VERSION = 1;
-
-    /**
-     * 四字节标识加一字节版本。
-     */
-    private static final int FRAME_LENGTH = 5;
 
     private LinkSshLocalApiShutdownInput() {
     }
@@ -69,19 +56,19 @@ public final class LinkSshLocalApiShutdownInput {
     public static Reason awaitShutdown(InputStream input) throws IOException {
         Objects.requireNonNull(input, "Shutdown input must not be null");
 
-        byte[] frame = input.readNBytes(FRAME_LENGTH);
+        byte[] frame = input.readNBytes(SHUTDOWN_FRAME_LENGTH);
         if (frame.length == 0) {
             return Reason.PARENT_DISCONNECTED;
         }
-        if (frame.length != FRAME_LENGTH) {
+        if (frame.length != SHUTDOWN_FRAME_LENGTH) {
             throw new EOFException("Local API shutdown frame is truncated");
         }
         ByteBuffer buffer = ByteBuffer.wrap(frame);
-        if (buffer.getInt() != MAGIC) {
+        if (buffer.getInt() != SHUTDOWN_MAGIC) {
             throw new IOException("Invalid local API shutdown frame");
         }
 
-        if (buffer.get() != VERSION) {
+        if (Byte.toUnsignedInt(buffer.get()) != SHUTDOWN_VERSION) {
             throw new IOException("Unsupported local API shutdown version");
         }
         return Reason.REQUESTED;

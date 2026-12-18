@@ -99,6 +99,23 @@ linkssh-interfaces
 
 ## API 设计约束
 
+按 [ADR-0011](../docs/adr/0011-rest-component-reuse-and-maintainability.md) 执行：
+公共 HTTP 技术职责必须统一，不在每个 Controller 复制问题响应、身份解析和
+缓存/认证策略。规划组件位于 internal.rest.support；HttpProblems 统一问题响应
+构造，CallerSession 与 MVC 参数解析器适配已认证身份，实际需要的异常处理器
+负责协议异常映射。HttpProblems 已由用户创建并通过组件回归；Controller 接入
+及其他规划组件仍待教程实施，实际完成状态以 PROJECT_PLAN.md 第 11 节为准。
+
+Controller 保留用例特有的结果到 HTTP 状态映射及 DTO 转换。身份解析不能替代
+认证和主机授权；过滤器拒绝不经过 MVC Advice，不能遗漏其契约测试。bootstrap
+中的过滤器不得依赖本模块 internal。本地 no-store 由现有过滤器管理，不被各
+Controller 的 no-cache 覆盖。公共组件每次创建响应，不共享可变 ProblemDetail，
+不接受原始异常、请求体或秘密作为响应内容。
+
+纯函数可用职责明确的工具类，有依赖的职责用组合组件；多个实现共享稳定流程时
+可用抽象父类。不得把允许继承误解为必须新增 BaseController，也不因减少重复
+而隐藏不同接口的权限、事务和生命周期边界。组件与所有本轮调用点一起验证。
+
 后续实现接口时遵循：
 
 - 请求 DTO 与领域对象分离

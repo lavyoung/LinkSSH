@@ -1,5 +1,9 @@
 #![cfg(feature = "bundled-backend")]
 
+#[path = "../src/local_api_protocol.rs"]
+#[allow(dead_code)]
+mod local_api_protocol;
+
 // 直接编译原生内部模块，保持生产类型不对外公开。
 mod local_api_session {
     include!("../src/local_api_session.rs");

@@ -10,6 +10,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
+import static com.lavyoung.ai.linkssh.session.LocalApiProtocol.TOKEN_LENGTH;
+
 /**
  * 校验本次本地运行会话的短期 API 访问令牌。
  *
@@ -23,11 +25,6 @@ import java.util.UUID;
  * @since 0.1.0
  */
 public final class LinkSshLocalApiSession implements AutoCloseable {
-
-    /**
-     * 受控启动令牌固定为 32 字节密码学随机值。
-     */
-    private static final int TOKEN_LENGTH = 32;
 
     /**
      * 单个本地会话允许的最长有效期。

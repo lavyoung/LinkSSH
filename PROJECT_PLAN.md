@@ -6,9 +6,9 @@
 ## 1. 文档状态
 
 - 状态：Active
-- 规划版本：2.07
-- 最后更新：2026-12-18
-- 当前阶段：原教程 1-6 未完成；会话失效最小处理已接入并通过模拟验收，下一步受控凭据/首次信任 HTTP 入口，再完成真实连接；1-7 和第二章尚未开始
+- 规划版本：2.09
+- 最后更新：2026-12-14
+- 当前阶段：原教程 1-6 未完成；任务 B 先按 ADR-0011 统一 REST 技术组件并修复待完成确认入口，再交付探测及凭据 HTTP 入口；1-7 和第二章尚未开始
 - 技术基线：Java 21、Maven 3.9+、Spring Boot 4.1.x
 - Maven 坐标：`com.lavyoung.ai:linkssh`
 - 基础包名：`com.lavyoung.ai.linkssh`
@@ -483,7 +483,7 @@ DDD、MINA、SQLite、凭据保护和双部署拓扑沿用已批准 ADR。
 | 顺序 | 归属 | 要交付的完整功能块 | 完成标准 | 状态 |
 |---|---|---|---|---|
 | A | 1-6 的本地入口适配 | 本地 API 会话失效最小处理 | 本地认证失效显示中英文提示，禁用依赖该会话的操作，提示重启恢复；不自动重放写请求；远程 401 不误当作本地会话失效 | 已完成，模拟 IPC/HTTP 与浏览器验收 |
-| B | 1-6 | 密码与主机信任的受控 HTTP 入口 | 复用现有 SshCredentialManagement/SshHostKeyManagement；认证、请求绑定、失败及秘密清理验证通过 | **下一步** |
+| B | 1-6 | 密码与主机信任的受控 HTTP 入口 | 先统一 REST 问题响应与调用者适配；复用现有 SshCredentialManagement/SshHostKeyManagement；认证、请求绑定、失败及秘密清理验证通过 | **当前：先收拢公共组件** |
 | C | 1-6 | 前端密码录入与首次指纹确认 | 输入 IP/端口/用户名/密码；用户无需 UUID 或手填指纹；确认前不登录，秘密不进入 Store/日志/持久化偏好 | 待 B |
 | D | 1-6 | 连接/断开/状态及主机删除交互 | 调用现有会话 API，区分配置与运行会话，展示连接中/已连接/失败/断开；不把保存配置当作登录成功 | 待 C |
 | E | 1-6 验收 | 真实服务器完整连接闭环 | 新建配置→录入密码→确认指纹→登录成功→查询状态→断开；验证错误密码、拒绝信任、目标变更及配置持久化 | 待 D |
@@ -537,6 +537,82 @@ Store。构建通过；浏览器使用隔离 Vite 页面、模拟 IPC 和合成 
 build 通过（保留既有包体提示），git diff --check 通过；覆盖 pending/rejected 的四种组合，
 保证保存中关闭限制与会话拒绝禁用互不混用。A 的最小功能验收完成，B 是下一
 固定任务；没有实施自动轮换，没有实等三十分钟过期或重新打包桌面制品。
+
+B 的首次信任 HTTP 数据契约已由用户手写：
+rest.ssh.response.HostKeyChallengeResponse 将 Execution 公开 Challenge 转为
+扁平展示数据；rest.ssh.request.ConfirmHostKeyRequest 只接收 confirmationId。
+两者覆盖 toString，避免默认文本输出确认标识。Java 21 下执行
+mvn -pl linkssh-interfaces -am compile 已通过。
+下一手写块为 SshHostKeyController 的确认路由：POST
+/api/hosts/{hostId}/host-key/confirm，仅在 local-windows 启用，从已认证 Principal
+获取会话 UUID，以路径 hostId 和请求 confirmationId 调用公开 confirm 用例。
+成功 204，不存在 404，无效确认、目标变化或公钥冲突 409；缺失或无效会话身份
+拒绝为 401。响应 no-store；存储等未知异常保留原始链向上传播，不误映射为
+400 或确认成功。不接受客户端指纹或 callerSessionId，也不自动覆盖已有信任。
+会话 MVC 测试改为只扫描其实际验证的 SshSessionController，避免新 Controller
+使测试夹具被迫装配无关用例。本次未创建 Controller 生产文件；确认路由待手写，
+公钥探测路由及其超时、中断、诊断映射和凭据入口仍待交付，B 尚未完成。
+本轮运行 mvn -pl linkssh-bootstrap -am
+"-Dtest=SshSessionHttpTest,ArchitectureTest" "-Dsurefire.failIfNoSpecifiedTests=false"
+test 通过：会话协议 30 项、ArchUnit 15 项，共 45 项。该结果验证现有代码和
+测试扫描范围调整，不代表待手写确认 Controller 已通过 HTTP 验证。
+
+用户已开始手写确认 Controller，当前尚缺 PostMapping、空身份的受控拒绝，且
+成功分支 no-cache 会覆盖本地过滤器的 no-store。本次核验不得按代码能编译将
+接口标记为完成；上述为当前明确缺口，修复并验证前不继续增加探测路由。
+
+用户明确要求统一可复用组件并控制维护风险，允许工具类、组合和抽象父类。
+执行 ADR-0011：先实现 Interfaces 内 HttpProblems 并同步收拢会话/主机信任的
+问题响应，再收拢 CallerSession 与 MVC 身份解析和实际需要的异常映射，修复
+当前确认入口，随后恢复任务 B 的探测及凭据入口。Controller 保留用例特有的
+HTTP 映射；不复制缓存/认证策略，不跨模块调用 internal，不强制创建父 Controller。
+这些步骤是 B 内部的必要收拢，不扩展到全项目框架重构，也不改变 B→J 顺序。
+上述统一组件设计已进入教程实施，当前状态以下面的最新核验为准。
+
+internal.rest.support.HttpProblems 已由用户手写：create(status, title, detail)
+创建独立问题正文，四参重载追加格式与前端约定一致的稳定 code；responseBuilder
+使用 Spring 已有 ResponseEntity.of(ProblemDetail)，绑定状态和正文并统一
+application/problem+json，允许调用方补受控响应头后 build。不统一认证方式或
+缓存策略，不接受 Throwable，不自动生成日志或 errorId。参考完整源码位于
+忽略的 target/tutorial-http-problems-reference，Java 21 独立编译通过。现有生产
+文件已通过 mvn -pl linkssh-interfaces -am compile。助手新增 Bootstrap 测试目录中
+镜像职责包下的 HttpProblemsTest，共 16 项，覆盖正文/HTTP 状态一致、扩展字段
+隔离、受控响应头及缓存策略不被组件强加、非法码与 128 字符边界。合并现有
+SshSessionHttpTest 30 项和 ArchitectureTest 15 项，共 61 项全部通过；测试初次
+使用的旧版 HttpHeaders.containsKey 已在测试侧改为 getFirst 判空，未修改生产实现。
+
+当前手写块为完整替换 SshSessionController 和 SshHostKeyController，现有问题响应
+全部调用 HttpProblems，不改变会话失败的 failure/sessionId 和配置缺失字段。
+主机信任确认同时补 PostMapping、空身份 401，并移除覆盖本地 no-store 的缓存设置。
+confirmationFailure 只保留确认用例特有文案、错误映射及 401 挑战头；调用者解析
+暂保留现有单一实现，下一小步再收拢到 MVC 解析器，不复制到新的探测入口。
+两份 Controller 尚待用户手写，当前 61 项为实际现有代码验证，不能视为新确认路由
+已通过 HTTP 测试。只有会话/信任调用点与协议回归完成后，才标记公共响应收拢完成。
+
+用户指出 LinkSshLocalApiSessionInput 第 33 行协议常量重复的 TODO。只读核验
+确认 TOKEN_LENGTH=32 在 Java 初始化读取和会话校验重复，过滤器还硬编码
+Authorization 长度 71；Rust 初始化、就绪和关闭适配器也各自表达对应协议值。
+该问题已按用户授权完成维护风险收拢：Java 在 session 包内以 LocalApiProtocol 集中同一
+协议定义，令牌长度、十六进制长度、授权头长度及帧长度按依赖关系派生；启动、
+就绪和关闭分别命名 MAGIC/VERSION，不因版本当前均为 1 而强制联动。Rust
+在 bundled 专属协议组件中集中对应定义，保持纯客户端条件编译边界。Java/Rust
+通过同一份无真实秘密的协议测试样本核验，不仅各自引用各自的常量自证正确。
+独立断言协议字节的测试样本不机械替换为生产常量；凭据 DEK 等无关的 32 字节
+定义不合并。Java 初始化读取、会话校验、过滤器、就绪和关闭组件均已复用定义；
+Rust 令牌写入、就绪读取和关闭发送及对应原生测试模块已同步，移除了原 TODO。
+共用 JSON 位于 docs/contracts，Maven 仅加入测试资源，Cargo 仅在测试中读取。
+Java 三个新增契约测试验证实际启动读取与 HTTP 认证、就绪发布、关闭读取；
+Rust 三个契约测试验证实际启动写入与授权头、就绪解码、进程所用关闭帧。
+既有独立字节断言、截断、清理、超时和进程回收测试保留。
+
+Java 21 专项 69 项通过，随后 mvn clean verify 全 Reactor 成功：报告共 545 项，
+其中 3 项条件跳过，无失败或错误（含 Modulith/ArchUnit）。Rust --locked
+bundled-backend 下四个相关测试目标共 40 项通过；无 feature 与 bundled-backend
+两种 cargo check 均通过。npm run package:check、package:verify 通过，打包守卫
+12 项通过。生产 Bootstrap JAR 未包含共用样本，Flatten POM 无残留 revision。
+未重新生成安装包或便携 ZIP，未改线格式、协议版本、依赖或资源清单；
+未修改用户待核验 Controller 或处理无关暂存/删除状态。本项已完成，返回任务 B
+原有的控制层复用与确认路由核验，不因此标记 1-6 完成。
 
 原教程 1-7 使用 xterm.js + HTTP 轮询，这是原文事实，不能直接作为 LinkSSH 的
 技术选型结论。此前“必须按原文轮询”及未评估直接指定 WebSocket 的口头安排
@@ -1497,6 +1573,8 @@ Hikari 的 Shutdown completed 日志。首次脚本因此误判失败；报告�
 
 | 日期 | 版本 | 变更 |
 |---|---|---|
+| 2026-12-14 | 2.09 | 经授权统一 Java/Rust 本地 API 协议定义，增加共用样本契约验证，全量 Maven、40 项原生测试及双制品检查通过 |
+| 2026-12-14 | 2.08 | 接受 ADR-0011，将 REST 公共组件及维护风险管控纳入任务 B，明确工具、组合和抽象父类的复用边界及确认入口实际缺口 |
 | 2026-12-18 | 2.07 | 经授权落地会话失效六处 UI 接入，浏览器模拟验收及九项双语表单回归通过，推进任务 B |
 | 2026-12-18 | 2.06 | 准备会话失效 UI 六份完整参考代码并通过类型检查，保留教程手写及页面验收边界 |
 | 2026-12-18 | 2.05 | 请求拦截五项新增测试及构建通过，推进共享会话失效提示组件 |

@@ -26,6 +26,11 @@
 
 ## 启动入口
 
+本地父进程通信的协议常量统一在包私有 `session.LocalApiProtocol`，初始化读取、
+会话校验、HTTP Bearer 解析、就绪发布和关闭读取复用它。启动、就绪、关闭版本
+分别命名，授权头与帧长度由协议字段派生。与 Rust 共用的公开合成样本见
+[协议契约](../docs/contracts/README.md)，样本只作为测试资源，不进入生产 JAR。
+
 ```text
 com.lavyoung.ai.linkssh.LinkSshApplication
 ```

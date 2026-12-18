@@ -22,6 +22,10 @@ TypeScript、Vite、Tailwind CSS 4、Zustand 和 i18next 构建。
 `localhost:8080` 或远程域名。一体包只使用其本地后端；纯客户端无本地后端，
 远程连接失败时不能回退本地。本地与远程数据首期不自动同步。
 
+一体包内部的启动令牌、就绪及关闭协议定义集中于 `src-tauri/src/local_api_protocol.rs`，
+仅在 bundled-backend 下编译。Java/Rust 使用[共用合成协议样本](../docs/contracts/README.md)
+测试实际编解码，防止两端定义漂移；测试样本不进入桌面生产资源。
+
 制品类型不能通过页面或运行时配置切换。一体包的 Endpoint 来自原生启动发现，
 纯客户端的 Endpoint 来自外部服务 URL 配置，不为此新增设置页。远程服务根 URL
 保留合法反向代理路径前缀，认证材料独立管理。

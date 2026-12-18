@@ -1,3 +1,6 @@
+use crate::local_api_protocol::{
+    FRAME_HEADER_LENGTH, MAGIC_LENGTH, READY_FRAME_LENGTH, READY_MAGIC, READY_VERSION,
+};
 use std::io::{self, Read};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::process::ChildStdout;
@@ -7,9 +10,6 @@ use std::time::{Duration, Instant};
 
 /// 启动等待允许的最大剩余预算。
 const MAX_STARTUP_WAIT: Duration = Duration::from_secs(30);
-
-/// Java 就绪帧的固定长度。
-const READY_FRAME_LENGTH: usize = 7;
 
 /// 在启动截止时间内读取当前子进程报告的地址。
 ///
@@ -82,21 +82,21 @@ fn read_ready_address(output: &mut impl Read) -> io::Result<SocketAddrV4> {
     let mut frame = [0u8; READY_FRAME_LENGTH];
     output.read_exact(&mut frame)?;
 
-    if &frame[..4] != b"LSRD" {
+    if &frame[..MAGIC_LENGTH] != READY_MAGIC {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "Invalid local backend ready frame",
         ));
     }
 
-    if frame[4] != 1 {
+    if frame[MAGIC_LENGTH] != READY_VERSION {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "Unsupported local backend ready version",
         ));
     }
 
-    let port = u16::from_be_bytes([frame[5], frame[6]]);
+    let port = u16::from_be_bytes([frame[FRAME_HEADER_LENGTH], frame[FRAME_HEADER_LENGTH + 1]]);
 
     if port == 0 {
         return Err(io::Error::new(

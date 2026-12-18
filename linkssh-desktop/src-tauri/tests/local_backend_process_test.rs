@@ -1,6 +1,9 @@
 // File::try_lock 与 Java FileLock 的互操作验证限定为当前 Windows 平台。
 #![cfg(all(windows, feature = "bundled-backend"))]
 
+#[path = "../src/local_api_protocol.rs"]
+mod local_api_protocol;
+
 #[path = "../src/local_api_session.rs"]
 mod local_api_session;
 #[path = "../src/local_backend_ready.rs"]

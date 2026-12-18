@@ -7,12 +7,12 @@ import com.lavyoung.ai.linkssh.execution.SshSessionStatus;
 import com.lavyoung.ai.linkssh.host.HostId;
 import com.lavyoung.ai.linkssh.interfaces.internal.rest.ssh.request.ConnectSessionRequest;
 import com.lavyoung.ai.linkssh.interfaces.internal.rest.ssh.response.SessionStatusResponse;
+import com.lavyoung.ai.linkssh.interfaces.internal.rest.support.HttpProblems;
 import jakarta.validation.Valid;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -62,8 +62,8 @@ public class SshSessionController {
      * 根据已保存的主机配置建立新会话。
      *
      * @param request 通过校验的连接请求
-     * @return 成功返回 HTTP 201 和会话状态，主机不存在返回 404，
-     * 连接失败返回对应 HTTP 状态和安全问题描述
+     * @return 成功返回 201 和会话状态，主机不存在返回 404，
+     * 配置缺失或连接失败返回对应问题响应
      */
     @PostMapping
     public ResponseEntity<?> connect(@Valid @RequestBody ConnectSessionRequest request) {
@@ -88,16 +88,17 @@ public class SshSessionController {
                     ));
 
             case SshConnectionResult.Failed failed -> connectFailure(failed);
+
             case SshConnectionResult.ConfigurationRequired required -> {
-                ProblemDetail problem = ProblemDetail.forStatusAndDetail(
-                    HttpStatus.CONFLICT, "Host configuration requires user action before connecting."
+                ProblemDetail problem = HttpProblems.create(
+                    HttpStatus.CONFLICT,
+                    "SSH configuration required",
+                    "Host configuration requires user action before connecting.",
+                    "EXECUTION.CONFIGURATION_REQUIRED"
                 );
-                problem.setTitle("SSH configuration required");
-                problem.setProperty("code", "EXECUTION.CONFIGURATION_REQUIRED");
                 problem.setProperty("credentialRequired", required.credentialRequired());
                 problem.setProperty("hostKeyTrustRequired", required.hostKeyTrustRequired());
-                yield ResponseEntity.status(HttpStatus.CONFLICT)
-                    .contentType(MediaType.APPLICATION_PROBLEM_JSON).body(problem);
+                yield HttpProblems.responseBuilder(problem).build();
             }
         };
     }
@@ -106,7 +107,7 @@ public class SshSessionController {
      * 查询当前进程中的 SSH 会话状态。
      *
      * @param sessionId 请求路径中的会话 UUID
-     * @return 已注册会话返回 HTTP 200 和状态，不存在时返回 HTTP 404
+     * @return 已注册会话返回 200 和状态，不存在时返回 404
      */
     @GetMapping("/{sessionId}")
     public ResponseEntity<SessionStatusResponse> findStatus(@PathVariable("sessionId") UUID sessionId) {
@@ -119,11 +120,11 @@ public class SshSessionController {
     /**
      * 断开指定 SSH 会话。
      *
-     * <p>会话不存在或已经断开时同样返回 HTTP 204。
-     * 未完成资源释放的异常继续向上传播，不伪报断开成功。</p>
+     * <p>会话不存在或已经断开时同样返回 204。
+     * 未完成资源释放的异常继续传播，不伪报断开成功。</p>
      *
      * @param sessionId 请求路径中的会话 UUID
-     * @return 断开用例完成后返回 HTTP 204
+     * @return 断开用例完成后返回 204
      */
     @DeleteMapping("/{sessionId}")
     public ResponseEntity<Void> disconnect(@PathVariable("sessionId") UUID sessionId) {
@@ -132,10 +133,10 @@ public class SshSessionController {
     }
 
     /**
-     * 将已有连接失败分类映射为安全 HTTP 响应。
+     * 将连接失败分类映射为对应 HTTP 状态及安全响应。
      *
      * @param failed 应用用例返回的连接失败结果
-     * @return 不包含底层异常信息的问题响应
+     * @return 包含失败分类及会话标识的问题响应
      */
     private ResponseEntity<ProblemDetail> connectFailure(SshConnectionResult.Failed failed) {
         HttpStatus status = switch (failed.failure()) {
@@ -147,13 +148,14 @@ public class SshSessionController {
             case UNEXPECTED_FAILURE -> HttpStatus.INTERNAL_SERVER_ERROR;
         };
 
-        ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, "SSH connection could not be established.");
-        problem.setTitle("SSH connection failed");
+        ProblemDetail problem = HttpProblems.create(
+            status,
+            "SSH connection failed",
+            "SSH connection could not be established."
+        );
         problem.setProperty("failure", failed.failure().name());
         problem.setProperty("sessionId", failed.sessionId().value());
 
-        return ResponseEntity.status(status)
-            .contentType(MediaType.APPLICATION_PROBLEM_JSON)
-            .body(problem);
+        return HttpProblems.responseBuilder(problem).build();
     }
 }

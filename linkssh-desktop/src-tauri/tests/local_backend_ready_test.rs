@@ -1,5 +1,9 @@
 #![cfg(feature = "bundled-backend")]
 
+#[path = "../src/local_api_protocol.rs"]
+#[allow(dead_code)]
+mod local_api_protocol;
+
 #[path = "../src/local_backend_ready.rs"]
 mod local_backend_ready;
 

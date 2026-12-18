@@ -18,6 +18,8 @@ import java.security.Principal;
 import java.time.Duration;
 import java.util.*;
 
+import static com.lavyoung.ai.linkssh.session.LocalApiProtocol.*;
+
 /**
  * 按来源、CORS 和令牌顺序保护本地 API 请求。
  *
@@ -102,7 +104,7 @@ public final class LinkSshLocalApiFilter extends OncePerRequestFilter {
 
         Optional<UUID> authenticated = authenticate(request);
         if (authenticated.isEmpty()) {
-            response.setHeader(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
+            response.setHeader(HttpHeaders.WWW_AUTHENTICATE, AUTHENTICATION_SCHEME);
             reject(response, 401, "LOCAL_API.UNAUTHORIZED");
             return;
         }
@@ -122,7 +124,7 @@ public final class LinkSshLocalApiFilter extends OncePerRequestFilter {
 
             @Override
             public String getAuthType() {
-                return "Bearer";
+                return AUTHENTICATION_SCHEME;
             }
 
             @Override
@@ -173,13 +175,14 @@ public final class LinkSshLocalApiFilter extends OncePerRequestFilter {
         }
 
         String header = headers.getFirst();
-        if (header.length() != 71 || !header.regionMatches(true, 0, "Bearer ", 0, 7)) {
+        if (header.length() != AUTHORIZATION_LENGTH
+            || !header.regionMatches(true, 0, AUTHORIZATION_PREFIX, 0, AUTHORIZATION_PREFIX.length())) {
             return Optional.empty();
         }
 
         byte[] token;
         try {
-            token = HexFormat.of().parseHex(header, 7, header.length());
+            token = HexFormat.of().parseHex(header, AUTHORIZATION_PREFIX.length(), header.length());
         } catch (IllegalArgumentException invalidFormat) {
             return Optional.empty();
         }

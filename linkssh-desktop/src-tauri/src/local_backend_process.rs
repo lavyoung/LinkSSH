@@ -1,3 +1,4 @@
+use crate::local_api_protocol::SHUTDOWN_FRAME;
 use crate::local_api_session::LocalApiSessionToken;
 use crate::local_backend_ready::receive_ready_address;
 use std::ffi::OsString;
@@ -17,9 +18,6 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// 查询退出状态的间隔。
 const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(50);
-
-/// 与 Java 读取器一致的关闭帧：LSSD + version=1。
-const SHUTDOWN_FRAME: &[u8; 5] = b"LSSD\x01";
 
 /// Windows 后台进程创建标志。
 #[cfg(windows)]
@@ -198,7 +196,7 @@ impl LocalBackendProcess {
         let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
 
         let sent = match self.child.stdin.take() {
-            Some(mut input) => input.write_all(SHUTDOWN_FRAME).and_then(|()| input.flush()),
+            Some(mut input) => input.write_all(&SHUTDOWN_FRAME).and_then(|()| input.flush()),
             None => Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "Local backend shutdown input is unavailable",

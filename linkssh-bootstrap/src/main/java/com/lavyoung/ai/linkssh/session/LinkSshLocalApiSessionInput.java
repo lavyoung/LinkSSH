@@ -14,6 +14,8 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
+import static com.lavyoung.ai.linkssh.session.LocalApiProtocol.*;
+
 /**
  * 从受控启动通道读取本地 API 会话初始化帧。
  *
@@ -27,21 +29,6 @@ import java.util.concurrent.TimeoutException;
  * @since 0.1.0
  */
 public final class LinkSshLocalApiSessionInput {
-
-    /**
-     * 四字节 ASCII 标识 LSAS，使用大端序读取。
-     */
-    private static final int MAGIC = 0x4C534153;
-
-    /**
-     * 当前支持的初始化帧版本。
-     */
-    private static final int VERSION = 1;
-
-    /**
-     * 当前协议要求的随机令牌长度。
-     */
-    private static final int TOKEN_LENGTH = 32;
 
     /**
      * 启动阶段允许的最长令牌等待时间。
@@ -154,10 +141,10 @@ public final class LinkSshLocalApiSessionInput {
         byte[] token = new byte[TOKEN_LENGTH];
 
         try {
-            if (data.readInt() != MAGIC) {
+            if (data.readInt() != STARTUP_MAGIC) {
                 throw new IOException("Unsupported local API session frame");
             }
-            if (data.readUnsignedByte() != VERSION) {
+            if (data.readUnsignedByte() != STARTUP_VERSION) {
                 throw new IOException("Unsupported local API session frame version");
             }
 
