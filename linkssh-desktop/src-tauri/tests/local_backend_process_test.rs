@@ -3,6 +3,8 @@
 
 #[path = "../src/local_api_session.rs"]
 mod local_api_session;
+#[path = "../src/local_backend_ready.rs"]
+mod local_backend_ready;
 #[path = "../src/local_backend_process.rs"]
 mod local_backend_process;
 
@@ -49,7 +51,8 @@ fn preserves_operating_system_failure_for_non_executable_file() {
 #[test]
 fn sends_frame_and_eof_with_controlled_arguments_and_stops_idempotently() {
     let fixture = Fixture::compile("running backend with spaces.jar");
-    let mut backend = LocalBackendProcess::spawn(&fixture.java, &fixture.jar).unwrap();
+    let (mut backend, address) = LocalBackendProcess::spawn(&fixture.java, &fixture.jar).unwrap();
+    assert_eq!(address.to_string(), "127.0.0.1:49152");
     assert_ne!(backend.id(), 0);
     fixture.await_report();
     assert!(backend.try_wait().unwrap().is_none());
@@ -62,7 +65,7 @@ fn sends_frame_and_eof_with_controlled_arguments_and_stops_idempotently() {
 #[test]
 fn releases_process_owned_file_lock_when_owner_is_dropped() {
     let fixture = Fixture::compile("dropped backend.jar");
-    let backend = LocalBackendProcess::spawn(&fixture.java, &fixture.jar).unwrap();
+    let (backend, _) = LocalBackendProcess::spawn(&fixture.java, &fixture.jar).unwrap();
     fixture.await_report();
     let monitor = fixture.open_lock();
     assert!(monitor.try_lock().is_err(), "fixture must hold its lock while running");
@@ -73,7 +76,7 @@ fn releases_process_owned_file_lock_when_owner_is_dropped() {
 #[test]
 fn preserves_natural_exit_status_and_allows_stopping_an_exited_process() {
     let fixture = Fixture::compile("exit backend.jar");
-    let mut backend = LocalBackendProcess::spawn(&fixture.java, &fixture.jar).unwrap();
+    let (mut backend, _) = LocalBackendProcess::spawn(&fixture.java, &fixture.jar).unwrap();
     fixture.await_report();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -92,8 +95,8 @@ fn preserves_natural_exit_status_and_allows_stopping_an_exited_process() {
 fn stopping_one_owner_keeps_another_owned_process_running() {
     let first = Fixture::compile("first backend.jar");
     let second = Fixture::compile("second backend.jar");
-    let mut first_process = LocalBackendProcess::spawn(&first.java, &first.jar).unwrap();
-    let mut second_process = LocalBackendProcess::spawn(&second.java, &second.jar).unwrap();
+    let (mut first_process, _) = LocalBackendProcess::spawn(&first.java, &first.jar).unwrap();
+    let (mut second_process, _) = LocalBackendProcess::spawn(&second.java, &second.jar).unwrap();
     first.await_report();
     second.await_report();
     assert_ne!(first_process.id(), second_process.id());
@@ -103,6 +106,42 @@ fn stopping_one_owner_keeps_another_owned_process_running() {
     first.assert_lock_available();
     second_process.stop().unwrap();
     second.assert_lock_available();
+}
+
+#[test]
+fn rejects_invalid_readiness_and_reclaims_the_process_before_returning() {
+    let fixture = Fixture::compile("invalid readiness.jar");
+    match LocalBackendProcess::spawn(&fixture.java, &fixture.jar) {
+        Ok(_) => panic!("invalid readiness must fail"),
+        Err(error) => assert_eq!(error.kind(), io::ErrorKind::InvalidData),
+    }
+    fixture.await_report();
+    fixture.assert_lock_available();
+}
+
+#[test]
+fn rejects_exit_without_readiness_and_reclaims_resources() {
+    let fixture = Fixture::compile("no-ready backend.jar");
+    match LocalBackendProcess::spawn(&fixture.java, &fixture.jar) {
+        Ok(_) => panic!("early exit must fail"),
+        Err(error) => assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof),
+    }
+    fixture.await_report();
+    fixture.assert_lock_available();
+}
+
+#[test]
+fn enforces_real_startup_budget_and_reclaims_blocked_process() {
+    let fixture = Fixture::compile("timeout backend.jar");
+    let started = Instant::now();
+    match LocalBackendProcess::spawn(&fixture.java, &fixture.jar) {
+        Ok(_) => panic!("missing readiness must time out"),
+        Err(error) => assert_eq!(error.kind(), io::ErrorKind::TimedOut),
+    }
+    assert!(started.elapsed() >= Duration::from_secs(29));
+    assert!(started.elapsed() < Duration::from_secs(40));
+    fixture.await_report();
+    fixture.assert_lock_available();
 }
 
 struct Fixture {

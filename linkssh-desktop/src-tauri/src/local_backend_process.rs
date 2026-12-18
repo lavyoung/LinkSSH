@@ -1,43 +1,53 @@
 use crate::local_api_session::LocalApiSessionToken;
+use crate::local_backend_ready::receive_ready_address;
 use std::io;
+use std::net::SocketAddrV4;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
-/// Windows 后台进程创建标志，避免弹出额外控制台窗口。
+/// 本地后端初始化的总等待预算。
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Windows 后台进程创建标志。
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-/// 持有当前本地 Java 后端进程及其会话令牌。
+/// 持有当前一体包创建的 Java 后端及其认证令牌。
 ///
-/// 该对象只管理自己创建的子进程。
 /// 初始化失败或对象正常销毁时，尝试终止并回收该进程。
-///
-/// 创建成功仅表示进程已创建且启动帧已发送，
-/// 不代表 Spring Boot 或 HTTP 服务已经就绪。
+/// 本模块仅在 bundled-backend feature 下编译。
 pub(crate) struct LocalBackendProcess {
-    /// 当前实例创建的 Java 子进程。
+    /// 当前实例创建并负责回收的 Java 子进程。
     child: Child,
 
-    /// 与该次后端启动绑定的本地 API 会话令牌。
+    /// 与本次后端启动绑定的本地 API 会话令牌。
     session_token: LocalApiSessionToken,
 }
 
 impl LocalBackendProcess {
-    /// 创建本地 Java 后端，并立即发送初始化帧。
+    /// 启动本地后端，发送令牌并等待就绪通知。
     ///
-    /// java_executable 为可信原生配置提供的 Java 可执行文件；
-    /// backend_jar 为当前应用的后端制品。
-    /// 两个路径均不接受前端任意指定。
+    /// java_executable 和 backend_jar 来自可信原生装配，
+    /// 不接受前端任意指定。
     ///
-    /// 后端显式使用 local-windows 配置，只监听 IPv4 环回地址，
-    /// 由操作系统分配实际端口。
+    /// 返回进程所有者及本次就绪通知报告的环回地址。
+    /// 返回前检查进程尚未退出，但不保证后续持续存活，
+    /// 也不代替 HTTP 认证验证。
     ///
     /// # Errors
     ///
-    /// 路径解析、随机源、进程创建或启动帧发送失败时，
-    /// 返回原始 I/O 错误。已创建的进程由对象销毁逻辑回收。
-    pub(crate) fn spawn(java_executable: &Path, backend_jar: &Path) -> io::Result<Self> {
-        // 避免 Windows verbatim 路径前缀影响本环境 JDK 的 JAR 主类加载。
+    /// 路径、随机源、进程创建、启动帧或就绪读取失败时，
+    /// 保留并传播原始 I/O 错误。
+    /// 超时返回 TimedOut，返回前已退出返回 ConnectionAborted。
+    /// 已创建的进程由对象销毁逻辑回收。
+    pub(crate) fn spawn(
+        java_executable: &Path,
+        backend_jar: &Path,
+    ) -> io::Result<(Self, SocketAddrV4)> {
+        let deadline = Instant::now() + STARTUP_TIMEOUT;
+
+        // 避免 Windows verbatim 路径影响 JAR 主类加载。
         let java_executable = dunce::canonicalize(java_executable)?;
         let backend_jar = dunce::canonicalize(backend_jar)?;
 
@@ -49,6 +59,7 @@ impl LocalBackendProcess {
         }
 
         let session_token = LocalApiSessionToken::generate()?;
+        check_startup_deadline(deadline)?;
 
         let mut command = Command::new(java_executable);
         command
@@ -58,7 +69,7 @@ impl LocalBackendProcess {
             .arg("--server.address=127.0.0.1")
             .arg("--server.port=0")
             .stdin(Stdio::piped())
-            .stdout(Stdio::inherit())
+            .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
 
         #[cfg(windows)]
@@ -86,24 +97,39 @@ impl LocalBackendProcess {
             backend.session_token.send_startup_frame(&mut input)?;
         }
 
-        Ok(backend)
+        let output = backend.child.stdout.take().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "Local backend standard output is unavailable",
+            )
+        })?;
+
+        let address = receive_ready_address(output, deadline)?;
+
+        if backend.child.try_wait()?.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "Local backend exited during startup",
+            ));
+        }
+
+        check_startup_deadline(deadline)?;
+
+        Ok((backend, address))
     }
 
-    /// 返回当前子进程的操作系统进程编号。
-    ///
-    /// 编号仅用于诊断关联，不能证明服务已经就绪。
+    /// 返回当前子进程编号，仅用于诊断关联。
     pub(crate) fn id(&self) -> u32 {
         self.child.id()
     }
 
-    /// 不阻塞地查询子进程是否已经退出。
+    /// 不阻塞地查询子进程退出状态。
     ///
-    /// 返回 None 表示进程尚未退出，
-    /// 返回 Some 表示已取得退出状态并完成回收。
+    /// None 表示尚未退出，Some 表示已取得退出状态。
     ///
     /// # Errors
     ///
-    /// 操作系统无法查询进程状态时返回原始错误。
+    /// 无法查询进程状态时返回原始 I/O 错误。
     pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         self.child.try_wait()
     }
@@ -111,11 +137,11 @@ impl LocalBackendProcess {
     /// 强制终止并回收当前子进程。
     ///
     /// 用于初始化失败或最终清理。
-    /// 应用正常退出的优雅关闭协议将在后续接入。
+    /// 正常退出的优雅关闭协议后续接入。
     ///
     /// # Errors
     ///
-    /// 查询、终止或等待进程失败时返回原始 I/O 错误。
+    /// 查询、终止或等待失败时返回原始 I/O 错误。
     pub(crate) fn stop(&mut self) -> io::Result<()> {
         if self.child.try_wait()?.is_some() {
             return Ok(());
@@ -134,4 +160,16 @@ impl Drop for LocalBackendProcess {
             eprintln!("Local backend process cleanup failed: {error}");
         }
     }
+}
+
+/// 检查所有启动阶段共享的截止时间。
+fn check_startup_deadline(deadline: Instant) -> io::Result<()> {
+    if Instant::now() >= deadline {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "Local backend startup deadline expired",
+        ));
+    }
+
+    Ok(())
 }

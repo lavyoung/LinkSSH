@@ -1,3 +1,4 @@
+import java.io.DataOutputStream;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.file.Files;
@@ -26,7 +27,22 @@ public final class LocalBackendFixture {
         try (FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
              FileLock lock = channel.lock()) {
             Files.writeString(report, "frame=" + valid + "\narguments=" + arguments + "\neof=" + eof + "\n");
-            if (!jar.getFileName().toString().startsWith("exit")) {
+            String name = jar.getFileName().toString();
+            if (name.startsWith("no-ready")) {
+                return;
+            }
+            if (name.startsWith("timeout")) {
+                Thread.sleep(60_000);
+                return;
+            }
+            DataOutputStream ready = new DataOutputStream(System.out);
+            ready.writeInt(name.startsWith("invalid") ? 0x58585858 : 0x4C535244);
+            ready.writeByte(1);
+            ready.writeShort(49152);
+            ready.flush();
+            if (name.startsWith("exit")) {
+                Thread.sleep(500);
+            } else {
                 Thread.sleep(60_000);
             }
         }
