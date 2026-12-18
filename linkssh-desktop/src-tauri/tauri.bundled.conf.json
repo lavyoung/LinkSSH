@@ -7,6 +7,30 @@
       "bundled-backend"
     ]
   },
+  "app": {
+    "security": {
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self'",
+        "style-src": "'self'",
+        "style-src-attr": "'unsafe-inline'",
+        "img-src": [
+          "'self'",
+          "data:"
+        ],
+        "font-src": "'self'",
+        "connect-src": [
+          "ipc:",
+          "http://ipc.localhost",
+          "http://127.0.0.1:*"
+        ],
+        "object-src": "'none'",
+        "frame-src": "'none'",
+        "base-uri": "'none'",
+        "form-action": "'none'"
+      }
+    }
+  },
   "bundle": {
     "resources": {
       "bundle-input/backend/linkssh-backend.jar": "backend/linkssh-backend.jar",
