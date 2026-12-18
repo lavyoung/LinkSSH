@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "package:check": "node scripts/desktop-package.mjs check",
+    "prepare:bundled": "node scripts/prepare-bundled.mjs",
     "package:verify": "node --test tests/desktop-package.test.mjs tests/desktop-build-guard.check.mjs",
     "package:bundled": "node scripts/desktop-package.mjs bundled",
     "package:client": "node scripts/desktop-package.mjs client",
