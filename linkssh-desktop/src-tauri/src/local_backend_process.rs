@@ -6,6 +6,7 @@ use std::net::SocketAddrV4;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
 
 /// 本地后端初始化的总等待预算。
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -30,15 +31,15 @@ impl LocalBackendProcess {
     /// 启动后端，发送令牌并等待就绪通知。
     ///
     /// java_executable 和 backend_jar 来自可信安装资源。
-    /// application_data_directory 为原生组合根提供的绝对数据目录，
+    /// application_data_directory 为原生组合根提供的绝对目录，
     /// 不接受前端指定，不自动迁移已有开发数据。
     ///
     /// 返回进程所有者和本次报告的环回地址。
-    /// 该结果不代替后续 HTTP 认证验证及持续退出监测。
+    /// 不代替 HTTP 认证验证或持续退出监测。
     ///
     /// # Errors
     ///
-    /// 数据根目录不是绝对路径时返回 InvalidInput。
+    /// 数据目录不是绝对路径时返回 InvalidInput。
     /// 路径、目录创建、进程或协议失败时传播原始 I/O 错误。
     /// 超时返回 TimedOut，返回前已退出返回 ConnectionAborted。
     pub(crate) fn spawn(
@@ -69,10 +70,12 @@ impl LocalBackendProcess {
         std::fs::create_dir_all(application_data_directory)?;
         let data_root = dunce::canonicalize(application_data_directory)?;
 
-        let mut storage_argument = OsString::from("--linkssh.storage.directory=");
+        let mut storage_argument =
+            OsString::from("--linkssh.storage.directory=");
         storage_argument.push(data_root.join("data"));
 
-        let mut credentials_argument = OsString::from("--linkssh.credentials.directory=");
+        let mut credentials_argument =
+            OsString::from("--linkssh.credentials.directory=");
         credentials_argument.push(data_root.join("credentials"));
 
         let session_token = LocalApiSessionToken::generate()?;
@@ -137,6 +140,30 @@ impl LocalBackendProcess {
         Ok((backend, address))
     }
 
+    /// 为仍在运行的本地后端构造认证请求头。
+    ///
+    /// 返回可清理的临时缓冲区，不记录或持久化正文。
+    /// 调用方必须将请求绑定到当前进程对应的本地地址。
+    ///
+    /// 进程存活不代表令牌未过期，最终认证由 Java 校验。
+    ///
+    /// # Errors
+    ///
+    /// 子进程已退出时返回 ConnectionAborted；
+    /// 无法查询进程状态时传播原始 I/O 错误。
+    pub(crate) fn authorization_header(
+        &mut self,
+    ) -> io::Result<Zeroizing<String>> {
+        if self.child.try_wait()?.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "Local backend is no longer running",
+            ));
+        }
+
+        Ok(self.session_token.authorization_header())
+    }
+
     /// 返回当前子进程编号，仅用于诊断关联。
     pub(crate) fn id(&self) -> u32 {
         self.child.id()
@@ -155,7 +182,7 @@ impl LocalBackendProcess {
 
     /// 强制终止并回收当前子进程。
     ///
-    /// 用于初始化失败或最终清理，正常退出的优雅关闭后续接入。
+    /// 用于初始化失败或最终清理，优雅关闭协议后续接入。
     ///
     /// # Errors
     ///

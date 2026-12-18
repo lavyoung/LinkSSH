@@ -1,13 +1,59 @@
 #![cfg(feature = "bundled-backend")]
 
 // 直接编译原生内部模块，保持生产类型不对外公开。
-#[path = "../src/local_api_session.rs"]
-mod local_api_session;
+mod local_api_session {
+    include!("../src/local_api_session.rs");
+
+    // 仅测试模块访问私有字段，生产类型不增加注入秘密的构造入口。
+    pub(super) fn synthetic_token(bytes: [u8; 32]) -> LocalApiSessionToken {
+        LocalApiSessionToken { token: Zeroizing::new(bytes), startup_attempted: false }
+    }
+}
 
 use local_api_session::LocalApiSessionToken;
 use std::io::{self, Write};
 use std::sync::Arc;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
+
+#[test]
+fn formats_fixed_length_lowercase_hex_with_leading_zeroes() {
+    let mut bytes = [0u8; 32];
+    bytes[..4].copy_from_slice(&[0x00, 0x01, 0xab, 0xff]);
+    let token = local_api_session::synthetic_token(bytes);
+    bytes.zeroize();
+    let header = token.authorization_header();
+    assert_eq!(header.len(), 71);
+    assert!(header.starts_with("Bearer 0001abff"));
+    assert!(header[15..].bytes().all(|value| value == b'0'));
+    assert!(header[7..].bytes().all(|value| value.is_ascii_digit() || (b'a'..=b'f').contains(&value)));
+}
+
+#[test]
+fn header_and_startup_frame_encode_the_same_token() {
+    let mut token = LocalApiSessionToken::generate().expect("test random source");
+    let before = token.authorization_header();
+    let mut writer = RecordingWriter::new(usize::MAX);
+    token.send_startup_frame(&mut writer).unwrap();
+    let after = token.authorization_header();
+    assert!(before.as_bytes() == after.as_bytes(), "formatting must not change the token");
+    let mut decoded = Zeroizing::new(Vec::with_capacity(32));
+    for pair in after.as_bytes()[7..].chunks_exact(2) {
+        let text = std::str::from_utf8(pair).unwrap();
+        decoded.push(u8::from_str_radix(text, 16).unwrap());
+    }
+    assert!(decoded.as_slice() == &writer.bytes[5..], "header must identify the startup session");
+}
+
+#[test]
+fn clearing_header_buffer_does_not_modify_original_token() {
+    let token = local_api_session::synthetic_token([0x35; 32]);
+    let mut header = token.authorization_header();
+    header.zeroize();
+    assert!(header.is_empty());
+    let another = token.authorization_header();
+    assert_eq!(another.len(), 71);
+    assert!(another[7..].as_bytes().chunks_exact(2).all(|pair| pair == b"35"));
+}
 
 #[test]
 fn writes_exactly_one_java_compatible_frame_and_flushes() {
