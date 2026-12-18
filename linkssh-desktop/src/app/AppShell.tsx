@@ -7,6 +7,7 @@ import {SettingsDialog} from "../features/settings/SettingsDialog";
 import {ActivityBar} from "./ActivityBar";
 import {Header} from "./Header";
 import {LeftSidebar} from "./LeftSidebar";
+import {LocalApiSessionNotice} from "./LocalApiSessionNotice";
 import {ResizeHandle} from "./ResizeHandle";
 import type {SidebarView} from "./sidebar.types";
 
@@ -120,6 +121,11 @@ export function AppShell() {
                 onToggleAssistant={() =>
                     setAssistantVisible((visible) => !visible)
                 }
+            />
+
+            <LocalApiSessionNotice
+                title={t("localApiSession.title")}
+                description={t("localApiSession.description")}
             />
 
             <main

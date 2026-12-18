@@ -1,12 +1,8 @@
 import {useEffect, useId, useRef, useState} from "react";
 import {useTranslation} from "react-i18next";
 import {ApiError} from "../../app/api/request";
-import {
-    createHost,
-    getHost,
-    updateHost,
-    type HostConfigurationRequest,
-} from "./host.api";
+import {useLocalApiSessionStore} from "../../app/api/local-api-session.store";
+import {createHost, getHost, type HostConfigurationRequest, updateHost,} from "./host.api";
 import {HostConfigurationForm} from "./HostConfigurationForm";
 
 /** 新增不需要已有标识，编辑必须指定目标主机。 */
@@ -52,6 +48,7 @@ export function HostConfigurationDialog({
                                             onClose,
                                         }: HostConfigurationDialogProps) {
     const {t} = useTranslation();
+    const rejected = useLocalApiSessionStore((state) => state.rejected);
     const titleId = useId();
     const dialogRef = useRef<HTMLDialogElement>(null);
     const submittingRef = useRef(false);
@@ -128,7 +125,7 @@ export function HostConfigurationDialog({
     async function save(
         configuration: HostConfigurationRequest,
     ): Promise<void> {
-        if (submittingRef.current) {
+        if (submittingRef.current || useLocalApiSessionStore.getState().rejected) {
             return;
         }
 
@@ -163,7 +160,9 @@ export function HostConfigurationDialog({
 
     let errorMessage: string | undefined;
 
-    if (saveFailure?.kind === "unknown") {
+    if (rejected) {
+        errorMessage = t("localApiSession.description");
+    } else if (saveFailure?.kind === "unknown") {
         errorMessage = t("hostEditor.saveFailed");
     } else if (saveFailure?.kind === "http") {
         switch (saveFailure.status) {
@@ -210,13 +209,18 @@ export function HostConfigurationDialog({
             </header>
 
             <div className="p-5">
-                {configurationState.status === "loading" && (
+                {rejected && configurationState.status !== "ready" && (
+                    <p role="alert" className="mb-3 text-sm text-destructive">
+                        {t("localApiSession.description")}
+                    </p>
+                )}
+                {!rejected && configurationState.status === "loading" && (
                     <p role="status" className="text-sm text-muted-foreground">
                         {t("hostEditor.loading")}
                     </p>
                 )}
 
-                {configurationState.status === "error" && (
+                {!rejected && configurationState.status === "error" && (
                     <p role="alert" className="text-sm text-destructive">
                         {t(
                             configurationState.notFound
@@ -230,6 +234,7 @@ export function HostConfigurationDialog({
                     <HostConfigurationForm
                         initialValue={configurationState.configuration}
                         pending={pending}
+                        disabled={rejected}
                         errorMessage={errorMessage}
                         onSubmit={(configuration) => {
                             void save(configuration);

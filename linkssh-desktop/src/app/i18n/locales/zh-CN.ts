@@ -3,6 +3,10 @@ const zhCN = {
         name: "LinkSSH",
         subtitle: "AI Shell 智能终端",
     },
+    localApiSession: {
+        title: "本地服务认证已失效",
+        description: "相关操作已暂停。请关闭并重新启动 LinkSSH。已提交操作的结果请在重启后核对。",
+    },
     common: {
         close: "关闭",
         settings: "设置",

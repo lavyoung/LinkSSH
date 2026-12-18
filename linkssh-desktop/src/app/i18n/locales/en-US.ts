@@ -5,6 +5,10 @@ const enUS = {
         name: "LinkSSH",
         subtitle: "AI Shell Terminal",
     },
+    localApiSession: {
+        title: "Local service authentication is no longer valid",
+        description: "Related operations are paused. Close and restart LinkSSH. Check the results of previously submitted operations after restarting.",
+    },
     common: {
         close: "Close",
         settings: "Settings",

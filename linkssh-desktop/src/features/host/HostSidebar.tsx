@@ -1,11 +1,9 @@
-import { CirclePlus, Pencil, RefreshCw, Search, Server } from "lucide-react";
-import { useEffect, useState } from "react";
-import { useTranslation } from "react-i18next";
-import {
-    HostConfigurationDialog,
-    type HostEditorTarget,
-} from "./HostConfigurationDialog";
-import { useHostSelectionStore } from "./host.store";
+import {CirclePlus, Pencil, RefreshCw, Search, Server} from "lucide-react";
+import {useEffect, useState} from "react";
+import {useTranslation} from "react-i18next";
+import {HostConfigurationDialog, type HostEditorTarget,} from "./HostConfigurationDialog";
+import {useHostSelectionStore} from "./host.store";
+import {useLocalApiSessionStore} from "../../app/api/local-api-session.store";
 
 /**
  * 展示真实主机列表并提供配置新增、编辑入口。
@@ -14,6 +12,7 @@ import { useHostSelectionStore } from "./host.store";
  */
 export function HostSidebar() {
     const { t } = useTranslation();
+    const rejected = useLocalApiSessionStore((state) => state.rejected);
     const [search, setSearch] = useState("");
     const [editor, setEditor] = useState<HostEditorTarget>();
 
@@ -26,8 +25,10 @@ export function HostSidebar() {
     const selectHost = useHostSelectionStore((state) => state.selectHost);
 
     useEffect(() => {
-        void loadHosts();
-    }, [loadHosts]);
+        if (!rejected) {
+            void loadHosts();
+        }
+    }, [loadHosts, rejected]);
 
     const loading = loadState.status === "loading";
     const keyword = search.trim().toLowerCase();
@@ -39,7 +40,7 @@ export function HostSidebar() {
 
     let errorMessage: string | undefined;
 
-    if (loadState.status === "error") {
+    if (!rejected && loadState.status === "error") {
         errorMessage =
             loadState.httpStatus === undefined
                 ? t("sidebar.hosts.loadFailed")
@@ -50,7 +51,9 @@ export function HostSidebar() {
 
     let footerMessage = t("sidebar.hosts.loading");
 
-    if (loadState.status === "ready") {
+    if (rejected) {
+        footerMessage = t("localApiSession.title");
+    } else if (loadState.status === "ready") {
         footerMessage = t("sidebar.hosts.loaded");
     } else if (loadState.status === "error") {
         footerMessage = t("sidebar.hosts.loadFailed");
@@ -84,7 +87,7 @@ export function HostSidebar() {
 
                 <button
                     type="button"
-                    disabled={loading}
+                    disabled={loading || rejected}
                     onClick={() => void loadHosts()}
                     aria-label={t("sidebar.hosts.refresh")}
                     title={t("sidebar.hosts.refresh")}
@@ -98,7 +101,7 @@ export function HostSidebar() {
 
                 <button
                     type="button"
-                    disabled={loading || !selectedHostId}
+                    disabled={loading || rejected || !selectedHostId}
                     onClick={() => {
                         setEditor({ mode: "edit", hostId: selectedHostId });
                     }}
@@ -111,7 +114,7 @@ export function HostSidebar() {
 
                 <button
                     type="button"
-                    disabled={loading}
+                    disabled={loading || rejected}
                     onClick={() => setEditor({ mode: "create" })}
                     aria-label={t("sidebar.hosts.add")}
                     title={t("sidebar.hosts.add")}

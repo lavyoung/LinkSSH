@@ -1,4 +1,4 @@
-import {useId, useState, type FormEvent} from "react";
+import {type FormEvent, useId, useState} from "react";
 import {useTranslation} from "react-i18next";
 import type {HostConfigurationRequest} from "./host.api";
 
@@ -14,6 +14,9 @@ interface HostConfigurationFormProps {
 
     /** 外层保存操作是否正在进行。 */
     pending: boolean;
+
+    /** 会话失效等原因导致保存不可用，取消仍可用。 */
+    disabled: boolean;
 
     /** 外层提供的安全、本地化保存失败提示。 */
     errorMessage?: string;
@@ -44,6 +47,7 @@ const FIELDS = [
 export function HostConfigurationForm({
                                           initialValue,
                                           pending,
+                                          disabled,
                                           errorMessage,
                                           onSubmit,
                                           onCancel,
@@ -53,9 +57,11 @@ export function HostConfigurationForm({
     const [validationError, setValidationError] =
         useState<ValidationError>();
 
-    const message = validationError
-        ? t(`hostForm.validation.${validationError}`)
-        : errorMessage;
+    const message = disabled
+        ? errorMessage
+        : validationError
+            ? t(`hostForm.validation.${validationError}`)
+            : errorMessage;
 
     /**
      * 将输入转换为完整配置，通过基础校验后交给外层保存。
@@ -65,7 +71,7 @@ export function HostConfigurationForm({
     function handleSubmit(event: FormEvent<HTMLFormElement>): void {
         event.preventDefault();
 
-        if (pending) {
+        if (pending || disabled) {
             return;
         }
 
@@ -114,7 +120,7 @@ export function HostConfigurationForm({
             onChange={() => setValidationError(undefined)}
             className="space-y-4"
         >
-            <fieldset disabled={pending} className="space-y-4">
+            <fieldset disabled={pending || disabled} className="space-y-4">
                 {FIELDS.map((field) => {
                     const inputId = `${formId}-${field.name}`;
                     const defaultValue =
@@ -169,7 +175,7 @@ export function HostConfigurationForm({
 
                 <button
                     type="submit"
-                    disabled={pending}
+                    disabled={pending || disabled}
                     className="h-9 rounded-md bg-primary px-4 text-sm text-primary-foreground hover:opacity-90 disabled:opacity-50"
                 >
                     {t(pending ? "hostForm.saving" : "hostForm.save")}
