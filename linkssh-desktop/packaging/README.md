@@ -33,6 +33,57 @@ npm run package:bundled
 两个制品使用不同安装标识，避免相互覆盖。共享 Tauri 配置不含后端资源；本地
 进程、令牌、就绪读取模块和专用直接依赖仅由 bundled-backend 启用。
 
+## Windows 便携 ZIP
+
+在 Windows 的 linkssh-desktop 目录执行，默认构建 Release，不生成或运行安装器：
+
+```powershell
+# 一体版先准备当前后端与运行镜像；已有输入也应在后端变更后重新准备
+npm run prepare:bundled -- --jdk-home D:\GLOBAL_ENV\jvms\store\jdk-21.0.4
+npm run portable:bundled
+
+# 纯客户端无需 Java 构建资源
+npm run portable:client
+```
+
+输出分别在 `src-tauri/target/bundled/portable/` 和
+`src-tauri/target/client/portable/`。每次生成包含类型、版本、架构、profile 和
+随机标识的 `.zip`，以及对应的 `.zip.sha256`，保留旧包，不覆盖。
+如需开发调试包，使用 `npm run portable:client -- --debug` 或
+`npm run portable:bundled -- --debug`，文件名及包内说明均明确标识 debug。
+
+```text
+LinkSSH/                         # 一体版 ZIP 解压后
+├── linkssh-desktop.exe
+├── backend/linkssh-backend.jar
+├── runtime/                     # 完整 Java 21 Runtime
+├── README.txt
+└── portable-manifest.json        # 每个文件的相对路径、大小和 SHA-256
+
+LinkSSH-Client/                  # 纯客户端 ZIP 解压后
+├── linkssh-desktop.exe
+├── connection.example.json
+├── README.txt
+└── portable-manifest.json
+```
+
+完整解压后运行 EXE。一体版无需用户安装 JDK 或数据库，必须保留 backend/、
+runtime/ 与 EXE 的相对位置。纯客户端不含 Java 后端、Runtime 或 SQLite JDBC；
+首次启动前，创建 `%APPDATA%\com.lavyoung.ai.linkssh.client\`，把示例复制为该目录
+中的 `connection.json`，填写已独立部署的服务 baseUrl，修改后重启。
+不要把密码或令牌放入此 URL。
+
+便携在这里指免 LinkSSH 安装、解压运行。Windows 仍需 WebView2 Runtime，数据
+和配置仍使用系统应用目录，不随 EXE 或 U 盘迁移。当前产物未签名；真实窗口及
+后端认证联合验收仍遵循下文边界。
+
+脚本复用受控 package 入口完成编译，仅按白名单整理 EXE、对应资源与说明，
+不复制整个 target，不包含开发数据库、凭据、缓存或准备历史。整理过程拒绝
+目录链接及明显数据库/秘密文件。PowerShell 使用标准 ZIP 路径分隔符创建压缩包，
+逐项核验文件数量、路径、大小和 SHA-256；核验成功才把 `.partial` 提升为 ZIP。
+中间 `.stage-*` 和失败的 `.partial` 保留用于检查，均位于被忽略的 target 中，
+不自动清理其他构建产物。脚本不会启动应用窗口或业务后端。
+
 ## 一体包输入资源
 
 使用 `npm run prepare:bundled` 统一准备，JDK 默认取当前 JAVA_HOME，也可以通过
@@ -88,13 +139,18 @@ jdk.unsupported、jdk.charsets、jdk.zipfs，去掉调试信息、头文件与�
 SQLite/JNA/SSH 加载及完整依赖仍需真实验收。准备时只更新清单管理的输出，不覆盖未知资源或删除数据，
 不通过手动 java -jar 绕过受控启动输入。打包 Origin/CSP 与真实 HTTP 验证仍待进行。
 
-本机已验证 Windows 纯客户端开发二进制构建；完整安装器、其他平台和无 JDK
-环境按各自发布验收执行。
+本机已成功构建 Windows x64 两种 Release 便携 ZIP：client 为 4 个文件、
+1,908,237 字节，bundled 为 186 个文件、76,440,973 字节；逐文件与整包哈希均
+通过，纯客户端无后端资源。一体版复制后的 Runtime 执行 java -version 返回
+21.0.4。便携八项专项、npm test 五十四项、package:verify 十二项及两种 Cargo
+feature 检查通过。未启动窗口或业务后端；完整安装器、其他平台和无 JDK 环境
+按各自发布验收执行。
 
 ## 检查
 
 - npm test：前端现有测试及制品配置、资源混入、非法参数、资源预检回归。
 - node --test tests/prepare-bundled.test.mjs：准备脚本的所有权、越界/链接拒绝、备份和回滚。
+- node --test tests/portable-package.test.mjs：便携目录隔离、污染/链接拒绝、真实 ZIP 与完整性校验。
 - npm run package:verify：另运行实际 Cargo 构建守卫的拒绝测试，需要 Rust 工具链。
 - cargo check --manifest-path src-tauri/Cargo.toml --locked：纯客户端编译。
 - cargo check --manifest-path src-tauri/Cargo.toml --locked --features bundled-backend：一体包模块编译。

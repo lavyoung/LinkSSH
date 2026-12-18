@@ -116,6 +116,12 @@ Bearer 文本，纯客户端返回 null；原生响应对象借用序列化且�
 已实际执行两次成功，第二次复用 Runtime；脚本九项专项及全部四十六项前端测试
 通过。当前资源已准备，不代表真实窗口和后端认证联合验收完成。
 
+Windows 便携 ZIP 使用 `npm run portable:bundled` 或 `npm run portable:client`，
+默认 Release，复用上述两种制品边界。输出位于各自 target 下的 portable 目录，
+附带 SHA-256 与文件清单，解压运行，无需 LinkSSH 安装器。一体版携带 Java 21
+Runtime，纯客户端只含桌面程序及远程连接配置示例。Windows 仍需 WebView2，
+应用数据继续使用系统目录；命令和配置位置见 [便携说明](packaging/README.md#windows-便携-zip)。
+
 ## 环境要求
 
 - Node.js 20 或更高版本
