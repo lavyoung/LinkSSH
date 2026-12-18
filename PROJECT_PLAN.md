@@ -6,7 +6,7 @@
 ## 1. 文档状态
 
 - 状态：Active
-- 规划版本：1.77
+- 规划版本：1.78
 - 最后更新：2026-12-18
 - 当前阶段：第 1-6 节离线配置链路已验收，下一步受控凭据录入与首次主机信任
 - 技术基线：Java 21、Maven 3.9+、Spring Boot 4.1.x
@@ -1082,10 +1082,26 @@ connection.json 初始化 BackendEndpoint，注册只读 get_backend_endpoint �
 使用基础 identifier，纯客户端交付覆盖配置使用 com.lavyoung.ai.linkssh.client。
 本步不启用远程凭据录入，前端请求层、CSP 和远程认证仍待各自验收。
 
+纯客户端 setup 与 get_backend_endpoint 已由用户完成，双制品 cargo check --locked
+通过，Endpoint 与远程配置十项回归通过。已核对所属路径、状态管理和命令条件
+注册，但未启动真实窗口，不宣称已验收真实 setup/IPC。仍保留一体包尚未提供
+查询的阶段边界，不为它补假地址。
+
+下一手写块为 src/app/api/backend-endpoint.ts 与 request.ts：桌面环境只调用
+get_backend_endpoint 并校验返回值，不读取 VITE_API_BASE_URL 覆盖；单个 Promise
+缓存启动地址查询（含失败），避免并发反复查询和请求中切换地址。纯浏览器仅在
+Vite DEV 使用同源 /api 或非敏感 VITE_API_BASE_URL，生产非 Tauri 环境明确失败。
+拼接时保留服务根地址的反向代理路径前缀，原生查询失败不回退代理。Endpoint
+错误使用固定外层消息并保留 cause，功能页面不展示原始 cause。请求取消信号在
+等待 Endpoint 前后检查并继续传给 fetch；JSON、204 与 ApiError 契约沿用现有实现。
+代码待用户手写；后续补前端 mock IPC/失败/前缀测试，真实 HTTP、CSP、认证及一体
+包启动装配仍待验收，本块不加入认证令牌或模式设置。
+
 ## 14. 变更记录
 
 | 日期 | 版本 | 变更 |
 |---|---|---|
+| 2026-12-18 | 1.78 | 核对纯客户端 setup 与只读命令并通过双制品编译，推进前端原生 Endpoint 解析与共享请求层教程 |
 | 2026-12-18 | 1.77 | Endpoint 双制品五项及配置七项回归通过，推进纯客户端 Tauri 启动状态与只读地址查询教程 |
 | 2026-12-18 | 1.76 | 外部配置七项专项及双制品编译通过，推进按制品构造的共享 BackendEndpoint 契约教程 |
 | 2026-12-18 | 1.75 | 进程就绪装配九项与原生二十三项回归通过，推进纯客户端外部服务配置读取教程 |

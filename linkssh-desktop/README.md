@@ -77,10 +77,16 @@ local_backend_ready 模块，按绝对启动截止时间读取并严格校验，
 就绪地址或外部配置构造，已手写且双制品五项专项通过。不新增模式设置页或本地回退。
 
 当前教程在纯客户端 lib.rs 的 setup 中读取应用配置目录 connection.json，保存
-BackendEndpoint 状态并注册 get_backend_endpoint 只读命令；代码待手写。配置
-失败终止启动，修改后重启生效；不允许前端指定任意文件路径。一体包的状态与
+BackendEndpoint 状态并注册 get_backend_endpoint 只读命令，用户已完成，双制品
+编译及 Endpoint/配置十项回归通过；真实窗口与 IPC 未实测。配置失败终止启动，
+修改后重启生效；不允许前端指定任意文件路径。一体包的状态与
 同名查询待其生命周期装配后接入，目前不返回占位地址。实际 app_config_dir
 取决于 Tauri identifier，client 覆盖配置使用 com.lavyoung.ai.linkssh.client。
+
+下一手写块将前端共享请求接入原生 Endpoint：桌面查询一次并缓存，错误不回退；
+仅浏览器 DEV 保留同源代理或 VITE_API_BASE_URL，生产桌面以原生来源为准。
+路径拼接保留远程反向代理前缀，等待地址前后检查取消。代码与对应前端验证待完成，
+不把当前编译通过当作真实服务联调通过。
 
 ## 环境要求
 
