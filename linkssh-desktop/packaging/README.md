@@ -139,12 +139,30 @@ jdk.unsupported、jdk.charsets、jdk.zipfs，去掉调试信息、头文件与�
 SQLite/JNA/SSH 加载及完整依赖仍需真实验收。准备时只更新清单管理的输出，不覆盖未知资源或删除数据，
 不通过手动 java -jar 绕过受控启动输入。打包 Origin/CSP 与真实 HTTP 验证仍待进行。
 
+后续已补齐 Windows 打包页面 Origin，并在 tauri.bundled.conf.json 声明一体版
+CSP。受控 `npm run package:bundled -- --debug --no-bundle --ci` 构建通过，
+五十四项 Node 测试、十二项打包验证及两种 feature 检查通过；尚未实测 WebView
+拦截或真实 HTTP。旧 ZIP 不随源码更新，需依次运行 prepare:bundled 和
+portable:bundled 才包含新的后端来源配置与前端 CSP。纯客户端 CSP 单独验收。
+
+随后新版一体 ZIP（1c1cc0f5-2c3b-47a1-8ede-232df265f4b3）已更新并核验包内
+Origin、EXE/JAR 及全部文件哈希。用户确认真实窗口和主机列表刷新可用；助手
+独立启动并记录父子进程，确认 Java 只监听 127.0.0.1，正常关闭窗口后桌面、
+Java 子进程和监听端口均退出。该验收未覆盖 CSP 攻击拦截或会话轮换，当前退出
+回收仍由 kill/wait 兜底，不将其视为 Java 优雅关闭验收。
+
 本机已成功构建 Windows x64 两种 Release 便携 ZIP：client 为 4 个文件、
 1,908,237 字节，bundled 为 186 个文件、76,440,973 字节；逐文件与整包哈希均
 通过，纯客户端无后端资源。一体版复制后的 Runtime 执行 java -version 返回
 21.0.4。便携八项专项、npm test 五十四项、package:verify 十二项及两种 Cargo
 feature 检查通过。未启动窗口或业务后端；完整安装器、其他平台和无 JDK 环境
 按各自发布验收执行。
+
+后续新版一体 ZIP（28059acd-db1e-417a-bd7e-c68074cb1d66）已包含受控 stdin
+关闭协议，并完成真实正常关窗验收：REQUESTED、Web 服务优雅关闭日志、桌面/
+Java 零退出码，无超时强杀，进程和端口清除。SQLite 文件及凭据目录锁退出后可
+重新取得。数据源使用 SQLiteDataSource，不应以 Hikari 关闭日志作为验收条件。
+此结果覆盖无活动 SSH 任务的正常关闭；长任务排空、会话轮换和崩溃恢复另行验收。
 
 ## 检查
 

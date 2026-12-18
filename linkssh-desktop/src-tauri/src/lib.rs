@@ -91,7 +91,6 @@ pub fn run() {
             #[cfg(not(feature = "bundled-backend"))]
             let endpoint = {
                 let configuration_path = app.path().app_config_dir()?.join("connection.json");
-
                 BackendEndpoint::load_remote(&configuration_path)?
             };
 
@@ -99,11 +98,9 @@ pub fn run() {
             let (backend, address) = {
                 let resources = app.path().resource_dir()?;
                 let application_data = app.path().app_data_dir()?;
-
                 let java_name = if cfg!(windows) { "java.exe" } else { "java" };
 
                 let java = resources.join("runtime").join("bin").join(java_name);
-
                 let jar = resources.join("backend").join("linkssh-backend.jar");
 
                 LocalBackendProcess::spawn(&java, &jar, &application_data)?
@@ -157,7 +154,14 @@ pub fn run() {
                     slot.take()
                 };
 
-                drop(backend);
+                // 此时状态锁已经释放，不持锁等待 Java 退出。
+                if let Some(mut backend) = backend {
+                    if let Err(error) = backend.shutdown() {
+                        eprintln!("Local backend shutdown failed: {error}");
+                    }
+
+                    // 离开作用域后执行 Drop，保留强制回收兜底。
+                }
             }
         }
     });

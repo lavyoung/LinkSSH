@@ -20,7 +20,6 @@ public final class LocalBackendFixture {
         } finally {
             Arrays.fill(frame, (byte) 0);
         }
-        boolean eof = System.in.read() == -1;
         Path dataRoot = jar.getParent().resolve("应用 数据");
         boolean arguments = Arrays.equals(args, new String[] {
                 "--spring.profiles.active=local-windows", "--server.address=127.0.0.1", "--server.port=0",
@@ -29,7 +28,7 @@ public final class LocalBackendFixture {
         }) && Files.isDirectory(dataRoot);
         try (FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
              FileLock lock = channel.lock()) {
-            Files.writeString(report, "frame=" + valid + "\narguments=" + arguments + "\neof=" + eof + "\n");
+            Files.writeString(report, "frame=" + valid + "\narguments=" + arguments + "\n");
             String name = jar.getFileName().toString();
             if (name.startsWith("no-ready")) {
                 return;
@@ -39,16 +38,23 @@ public final class LocalBackendFixture {
                 return;
             }
             DataOutputStream ready = new DataOutputStream(System.out);
+            if (name.startsWith("broken-input")) System.in.close();
             ready.writeInt(name.startsWith("invalid") ? 0x58585858 : 0x4C535244);
             ready.writeByte(1);
             ready.writeShort(49152);
             ready.flush();
             if (name.startsWith("exit")) {
                 Thread.sleep(500);
-            } else {
+            } else if (name.startsWith("ignore-shutdown") || name.startsWith("broken-input")) {
                 Thread.sleep(60_000);
+            } else {
+                byte[] shutdown = System.in.readNBytes(5);
+                boolean shutdownValid = Arrays.equals(shutdown, new byte[] {'L', 'S', 'S', 'D', 1});
+                boolean eof = System.in.read() == -1;
+                if (!shutdownValid || !eof) throw new IllegalStateException("Invalid fixture shutdown protocol");
+                Files.writeString(Path.of(jar + ".shutdown"), "frame=true\neof=true\n");
             }
         }
-        System.exit(7);
+        System.exit(jar.getFileName().toString().startsWith("exit") ? 7 : 0);
     }
 }

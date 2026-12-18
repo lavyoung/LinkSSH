@@ -49,7 +49,7 @@ fn preserves_operating_system_failure_for_non_executable_file() {
 }
 
 #[test]
-fn sends_frame_and_eof_with_controlled_arguments_and_stops_idempotently() {
+fn sends_startup_frame_and_keeps_control_pipe_open_until_stop() {
     let fixture = Fixture::compile("running backend with spaces.jar");
     let (mut backend, address) = LocalBackendProcess::spawn(&fixture.java, &fixture.jar, &fixture.data_root()).unwrap();
     assert_eq!(address.to_string(), "127.0.0.1:49152");
@@ -222,6 +222,76 @@ fn authorization_headers_are_owned_by_independent_process_sessions() {
     b.stop().unwrap();
 }
 
+#[test]
+fn shutdown_sends_exact_frame_and_eof_then_preserves_normal_exit() {
+    let fixture = Fixture::compile("graceful backend.jar");
+    let (mut backend, _) = LocalBackendProcess::spawn(&fixture.java, &fixture.jar, &fixture.data_root()).unwrap();
+    fixture.await_report();
+    let report = PathBuf::from(format!("{}.shutdown", fixture.jar.display()));
+    assert!(!report.exists(), "startup must keep the control pipe open");
+    assert!(backend.try_wait().unwrap().is_none());
+    backend.shutdown().unwrap();
+    assert_eq!(backend.try_wait().unwrap().unwrap().code(), Some(0));
+    assert_eq!(fs::read_to_string(report).unwrap(), "frame=true\neof=true\n");
+    fixture.assert_lock_available();
+    backend.shutdown().unwrap();
+    backend.stop().unwrap();
+}
+
+#[test]
+fn shutdown_times_out_and_reclaims_an_unresponsive_process() {
+    let fixture = Fixture::compile("ignore-shutdown backend.jar");
+    let (mut backend, _) = LocalBackendProcess::spawn(&fixture.java, &fixture.jar, &fixture.data_root()).unwrap();
+    fixture.await_report();
+    let started = Instant::now();
+    backend.shutdown().unwrap();
+    assert!(started.elapsed() >= Duration::from_secs(9));
+    assert!(started.elapsed() < Duration::from_secs(15));
+    assert!(backend.try_wait().unwrap().is_some());
+    assert!(!PathBuf::from(format!("{}.shutdown", fixture.jar.display())).exists());
+    fixture.assert_lock_available();
+    backend.shutdown().unwrap();
+}
+
+#[test]
+fn shutdown_preserves_an_already_exited_process_status() {
+    let fixture = Fixture::compile("exit before shutdown.jar");
+    let (mut backend, _) = LocalBackendProcess::spawn(&fixture.java, &fixture.jar, &fixture.data_root()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while backend.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "natural exit deadline");
+        thread::sleep(Duration::from_millis(20));
+    }
+    backend.shutdown().unwrap();
+    assert_eq!(backend.try_wait().unwrap().unwrap().code(), Some(7));
+    fixture.assert_lock_available();
+}
+
+#[test]
+fn shutdown_of_one_owner_keeps_the_other_process_running() {
+    let first = Fixture::compile("first graceful.jar");
+    let second = Fixture::compile("second graceful.jar");
+    let (mut a, _) = LocalBackendProcess::spawn(&first.java, &first.jar, &first.data_root()).unwrap();
+    let (mut b, _) = LocalBackendProcess::spawn(&second.java, &second.jar, &second.data_root()).unwrap();
+    a.shutdown().unwrap();
+    assert!(b.try_wait().unwrap().is_none());
+    assert!(b.authorization_header().is_ok());
+    first.assert_lock_available();
+    b.shutdown().unwrap();
+    second.assert_lock_available();
+}
+
+#[test]
+fn shutdown_preserves_pipe_failure_and_reclaims_the_process() {
+    let fixture = Fixture::compile("broken-input backend.jar");
+    let (mut backend, _) = LocalBackendProcess::spawn(&fixture.java, &fixture.jar, &fixture.data_root()).unwrap();
+    let failure = backend.shutdown().expect_err("closed reader must reject shutdown write");
+    assert!(failure.raw_os_error().is_some());
+    assert!(backend.try_wait().unwrap().is_some());
+    fixture.assert_lock_available();
+    backend.shutdown().unwrap();
+}
+
 struct Fixture {
     java: PathBuf,
     jar: PathBuf,
@@ -256,7 +326,7 @@ impl Fixture {
         let mut last_report = String::new();
         loop {
             if let Ok(report) = fs::read_to_string(&path) {
-                if report == "frame=true\narguments=true\neof=true\n" {
+                if report == "frame=true\narguments=true\n" {
                     return;
                 }
                 // 写入与轮询并发，不把尚未写完的报告误判为协议失败。

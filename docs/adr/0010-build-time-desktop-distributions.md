@@ -93,3 +93,18 @@ Node 测试、打包十二项专项及两种 feature 编译检查通过。未启
 local-windows 已加入 Windows 打包页面 Origin。实际 YAML 装配的预检、令牌认证
 及未列出来源拒绝三项新增测试通过，相关二十六项专项及 Bootstrap 157 项回归
 通过。CSP 配置待教程手写，旧 ZIP 尚未重新生成，真实 WebView/HTTP 验收未完成。
+
+后续一体版 CSP 已手写并通过受控 Tauri 开发二进制构建（--debug --no-bundle
+--ci），五十四项 Node 测试、十二项打包验证及两种 feature 检查通过。该结果
+只证明配置和编译接受，不代表 WebView 拦截、IPC 或真实 HTTP 联合验收；当前
+旧 ZIP 未刷新，下一步重新准备包含新 Origin 的后端并生成一体版 Release ZIP。
+
+最新一体版 Release ZIP（1c1cc0f5-2c3b-47a1-8ede-232df265f4b3）已重新生成。
+包内 JAR 的 Windows Origin 正确，185 个清单文件与整包 SHA-256 全部核验通过，
+EXE/JAR 与当前构建一致。真实窗口、IPC/HTTP 和退出回收待下一步人工运行验收；
+当前不据此宣称已实现优雅关闭或远程客户端 CSP。
+
+真实生命周期验收已执行：独立启动新版便携 EXE，确认主窗口存在，唯一 Java
+直接子进程只监听 127.0.0.1:60733。正常请求关闭窗口后，桌面进程与按 PID/
+创建时间关联的 Java 子进程退出，监听清除。当前 Drop 使用 kill/wait，故本项
+只证明桌面退出能回收后端，不代表 Java 已实现优雅关闭协议。
