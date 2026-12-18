@@ -12,6 +12,7 @@ async function withEnvironment(options, action) {
     Object.defineProperty(globalThis, "isTauri", { configurable: true, value: options.native ?? true });
     Object.defineProperty(globalThis, "window", { configurable: true, value: {
         __TAURI_INTERNALS__: { invoke: async command => {
+            if (command === "get_backend_authorization") return null;
             calls++;
             assert.equal(command, "get_backend_endpoint");
             return options.invoke();
