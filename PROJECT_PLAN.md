@@ -6,9 +6,9 @@
 ## 1. 文档状态
 
 - 状态：Active
-- 规划版本：2.09
+- 规划版本：2.10
 - 最后更新：2026-12-14
-- 当前阶段：原教程 1-6 未完成；任务 B 先按 ADR-0011 统一 REST 技术组件并修复待完成确认入口，再交付探测及凭据 HTTP 入口；1-7 和第二章尚未开始
+- 当前阶段：原教程 1-6 未完成；任务 B 的公共问题响应及确认 HTTP 适配验收通过，下一步收拢调用者身份解析，再交付探测及凭据 HTTP 入口；1-7 和第二章尚未开始
 - 技术基线：Java 21、Maven 3.9+、Spring Boot 4.1.x
 - Maven 坐标：`com.lavyoung.ai:linkssh`
 - 基础包名：`com.lavyoung.ai.linkssh`
@@ -581,13 +581,38 @@ application/problem+json，允许调用方补受控响应头后 build。不统�
 SshSessionHttpTest 30 项和 ArchitectureTest 15 项，共 61 项全部通过；测试初次
 使用的旧版 HttpHeaders.containsKey 已在测试侧改为 getFirst 判空，未修改生产实现。
 
-当前手写块为完整替换 SshSessionController 和 SshHostKeyController，现有问题响应
+用户已完整替换 SshSessionController 和 SshHostKeyController，现有问题响应
 全部调用 HttpProblems，不改变会话失败的 failure/sessionId 和配置缺失字段。
 主机信任确认同时补 PostMapping、空身份 401，并移除覆盖本地 no-store 的缓存设置。
 confirmationFailure 只保留确认用例特有文案、错误映射及 401 挑战头；调用者解析
 暂保留现有单一实现，下一小步再收拢到 MVC 解析器，不复制到新的探测入口。
-两份 Controller 尚待用户手写，当前 61 项为实际现有代码验证，不能视为新确认路由
-已通过 HTTP 测试。只有会话/信任调用点与协议回归完成后，才标记公共响应收拢完成。
+助手新增 SshHostKeyHttpTest 的 19 个 HTTP 场景，使用真实本地过滤器和 MVC
+Controller、公开门面替身，验证后端 Principal 替换客户端身份、同一会话身份稳定、
+确认参数传递、成功与失败 no-store、全部业务拒绝、无认证/会话关闭/非法来源拒绝、
+非法路径和请求体、Controller 独立调用时无效身份拒绝、Profile 关闭及原始异常链传播。
+结果不回显确认标识或异常链。合并 HttpProblemsTest 16 项、SshSessionHttpTest
+30 项、ArchitectureTest 15 项共 80 项全部通过，公共问题响应的组件及当前调用点
+收拢已验收。门面使用替身，不将该测试宣称为真实 SSH/SQLite 的端到端确认，
+应用层确认过期、重放和快照规则沿用已有专项测试。
+
+internal.rest.support.CallerSession 已由用户建立，不可变记录只持有已认证
+会话 UUID 并校验非空，不持有令牌、不解析请求参数。后续专用 MVC 参数解析器
+从已认证 Principal 创建它，完成 401 映射及注册后再替换 Controller 签名；解析器
+交付前不得把此 record 直接作为 MVC 可绑定的入参。Java 21 下 Interfaces 及上游
+compile 通过。确认 HTTP 夹具追加禁止查询参数伪造调用者的场景，并精确扫描
+本轮规划的配置/Advice；现有代码四组合计 81 项通过，不视为解析器已经落地。
+
+当前完整手写块新增 LocalCallerSessionArgumentResolver、LocalApiAuthenticationAdvice、
+LocalCallerSessionWebConfiguration，并完整替换 SshHostKeyController。解析器仅接受
+CallerSession 参数，只读 Principal，不绑定客户端 UUID；缺失或非法身份抛专用
+嵌套 SessionRequiredException，Advice 仅映射该类型到固定 401/挑战头，继续复用
+HttpProblems。配置仅在 local-windows 通过 WebMvcConfigurer 注册，不启用额外
+EnableWebMvc，不假定远程用户名称也是 UUID。Controller 删除 Principal/Optional
+解析及认证分支，只消费 CallerSession 并保留业务结果映射。
+四份完整参考代码保存在忽略的 target/tutorial-caller-session-reference，Java 21
+编译通过；隔离 MVC 参考装配验证无身份带伪造参数、非法身份、合法身份三条路径
+通过。不写生产源码，不将参考装配作为真实过滤器/生产配置验收。生产四文件待
+用户手写，完成后运行实际 81 项及新增解析器验证，任务 B 仍未完成。
 
 用户指出 LinkSshLocalApiSessionInput 第 33 行协议常量重复的 TODO。只读核验
 确认 TOKEN_LENGTH=32 在 Java 初始化读取和会话校验重复，过滤器还硬编码
@@ -1573,6 +1598,7 @@ Hikari 的 Shutdown completed 日志。首次脚本因此误判失败；报告�
 
 | 日期 | 版本 | 变更 |
 |---|---|---|
+| 2026-12-14 | 2.10 | 两个 Controller 已接入公共响应，新增确认 HTTP 19 项及合并 80 项验证通过，推进调用者身份值类型教程 |
 | 2026-12-14 | 2.09 | 经授权统一 Java/Rust 本地 API 协议定义，增加共用样本契约验证，全量 Maven、40 项原生测试及双制品检查通过 |
 | 2026-12-14 | 2.08 | 接受 ADR-0011，将 REST 公共组件及维护风险管控纳入任务 B，明确工具、组合和抽象父类的复用边界及确认入口实际缺口 |
 | 2026-12-18 | 2.07 | 经授权落地会话失效六处 UI 接入，浏览器模拟验收及九项双语表单回归通过，推进任务 B |

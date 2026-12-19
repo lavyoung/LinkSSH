@@ -103,8 +103,15 @@ linkssh-interfaces
 公共 HTTP 技术职责必须统一，不在每个 Controller 复制问题响应、身份解析和
 缓存/认证策略。规划组件位于 internal.rest.support；HttpProblems 统一问题响应
 构造，CallerSession 与 MVC 参数解析器适配已认证身份，实际需要的异常处理器
-负责协议异常映射。HttpProblems 已由用户创建并通过组件回归；Controller 接入
-及其他规划组件仍待教程实施，实际完成状态以 PROJECT_PLAN.md 第 11 节为准。
+负责协议异常映射。HttpProblems 已接入会话及主机信任 Controller，组件、会话、
+确认 HTTP 与架构共 80 项验证通过；调用者解析等其他规划组件仍待教程实施。
+实际完成状态以 PROJECT_PLAN.md 第 11 节为准。
+
+首次确认现有路由为 POST /api/hosts/{hostId}/host-key/confirm，仅 local-windows
+启用，请求只有 confirmationId；成功 204，主机不存在 404，失效确认、目标变化
+或公钥冲突 409。由认证 Principal 绑定会话，不接受客户端身份或任意可信指纹。
+HTTP 回归使用真实本地认证过滤器和公开应用门面替身，不连接 SSH 或数据库。
+探测路由、密码入口及真实登录流程尚未交付。
 
 Controller 保留用例特有的结果到 HTTP 状态映射及 DTO 转换。身份解析不能替代
 认证和主机授权；过滤器拒绝不经过 MVC Advice，不能遗漏其契约测试。bootstrap
