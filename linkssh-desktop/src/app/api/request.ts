@@ -1,4 +1,5 @@
 import {loadBackendAuthorization} from "./backend-authorization";
+import {backendLanguage} from "./backend-language";
 import {resolveApiUrl} from "./backend-endpoint";
 import {assertLocalApiSessionUsable, useLocalApiSessionStore,} from "./local-api-session.store";
 
@@ -153,6 +154,7 @@ async function request(
 
     const headers = new Headers(options.headers);
     headers.set("Accept", "application/json");
+    headers.set("Accept-Language", backendLanguage());
 
     let authorization: string | null = null;
 

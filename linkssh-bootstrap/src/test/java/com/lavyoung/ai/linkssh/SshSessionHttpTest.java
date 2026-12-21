@@ -56,7 +56,7 @@ class SshSessionHttpTest {
     @BeforeEach
     void startMvc() {
         context = createContext(true);
-        mvc = MockMvcBuilders.webAppContextSetup(context).build();
+        mvc = MockMvcBuilders.webAppContextSetup(context).defaultRequest(post("/").header("Accept-Language", "en-US")).build();
         sessions = context.getBean(SshSessionManagement.class);
         hosts = context.getBean(HostManagement.class);
     }
@@ -82,7 +82,9 @@ class SshSessionHttpTest {
     @Test
     void shouldReturn404ForUnregisteredSession() throws Exception {
         when(sessions.findStatus(sessionId)).thenReturn(Optional.empty());
-        mvc.perform(get(path())).andExpect(status().isNotFound()).andExpect(content().string(""));
+        mvc.perform(get(path())).andExpect(status().isNotFound())
+            .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value("EXECUTION.SESSION_NOT_FOUND"));
         verify(sessions).findStatus(sessionId);
         verifyNoInteractions(hosts);
     }
@@ -184,7 +186,9 @@ class SshSessionHttpTest {
         when(sessions.connect(any())).thenReturn(Optional.empty());
         mvc.perform(post("/api/ssh-sessions").contentType(MediaType.APPLICATION_JSON)
             .content("{\"hostId\":\"" + UUID.randomUUID() + "\"}"))
-            .andExpect(status().isNotFound()).andExpect(content().string(""));
+            .andExpect(status().isNotFound())
+            .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value("HOST.NOT_FOUND"));
         verify(sessions).connect(any());
         verifyNoInteractions(hosts);
     }
@@ -261,7 +265,10 @@ class SshSessionHttpTest {
             if (active) {
                 result.getEnvironment().setActiveProfiles("local-windows");
             }
-            result.register(HttpTestConfiguration.class);
+            result.register(HttpTestConfiguration.class,
+                com.lavyoung.ai.linkssh.interfaces.internal.rest.support.ProblemHttpConfiguration.class,
+                com.lavyoung.ai.linkssh.interfaces.internal.rest.support.RequestProblemAdvice.class,
+                com.lavyoung.ai.linkssh.interfaces.internal.rest.ssh.SshWebConfiguration.class);
             result.refresh();
             return result;
         } catch (RuntimeException | Error failure) {

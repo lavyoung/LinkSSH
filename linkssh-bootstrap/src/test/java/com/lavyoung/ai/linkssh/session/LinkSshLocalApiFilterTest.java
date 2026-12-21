@@ -31,7 +31,7 @@ class LinkSshLocalApiFilterTest {
     LinkSshLocalApiFilterTest() {
         Arrays.fill(token, (byte) 0x35);
         session = new LinkSshLocalApiSession(token, Duration.ofMinutes(5), Clock.fixed(NOW, ZoneOffset.UTC));
-        filter = new LinkSshLocalApiFilter(session, Set.of(ORIGIN));
+        filter = new LinkSshLocalApiFilter(session, Set.of(ORIGIN), com.lavyoung.ai.linkssh.testsupport.HttpProblemTestSupport.httpProblems());
     }
 
     @AfterEach
@@ -139,7 +139,7 @@ class LinkSshLocalApiFilterTest {
         Clock clock = mock(Clock.class);
         when(clock.instant()).thenReturn(NOW);
         try (var expiring = new LinkSshLocalApiSession(token, Duration.ofSeconds(1), clock)) {
-            var guarded = new LinkSshLocalApiFilter(expiring, Set.of(ORIGIN));
+            var guarded = new LinkSshLocalApiFilter(expiring, Set.of(ORIGIN), com.lavyoung.ai.linkssh.testsupport.HttpProblemTestSupport.httpProblems());
             when(clock.instant()).thenReturn(NOW.plusSeconds(1));
             assertRejected(guarded, validRequest(), 401);
         }
@@ -156,7 +156,7 @@ class LinkSshLocalApiFilterTest {
             assertArrayEquals(token, recorded.get());
             return java.util.Optional.of(UUID.randomUUID());
         });
-        var guarded = new LinkSshLocalApiFilter(validator, Set.of(ORIGIN));
+        var guarded = new LinkSshLocalApiFilter(validator, Set.of(ORIGIN), com.lavyoung.ai.linkssh.testsupport.HttpProblemTestSupport.httpProblems());
         guarded.doFilter(validRequest(), new MockHttpServletResponse(), (request, response) ->
                 assertArrayEquals(new byte[32], recorded.get()));
         var failure = new IllegalStateException("synthetic internal diagnostic");
@@ -181,15 +181,15 @@ class LinkSshLocalApiFilterTest {
     @Test
     void shouldCopyAllowedOriginsAndRejectInvalidConstructorArguments() throws Exception {
         var origins = new HashSet<>(Set.of(ORIGIN));
-        var guarded = new LinkSshLocalApiFilter(session, origins);
+        var guarded = new LinkSshLocalApiFilter(session, origins, com.lavyoung.ai.linkssh.testsupport.HttpProblemTestSupport.httpProblems());
         origins.clear();
         assertEquals(200, invoke(guarded, validRequest(), new AtomicReference<>()).getStatus());
-        assertThrows(NullPointerException.class, () -> new LinkSshLocalApiFilter(null, Set.of(ORIGIN)));
-        assertThrows(NullPointerException.class, () -> new LinkSshLocalApiFilter(session, null));
-        assertThrows(IllegalArgumentException.class, () -> new LinkSshLocalApiFilter(session, Set.of()));
-        assertThrows(IllegalArgumentException.class, () -> new LinkSshLocalApiFilter(session, Set.of(" ")));
-        assertThrows(IllegalArgumentException.class, () -> new LinkSshLocalApiFilter(session, Set.of("*")));
-        assertThrows(IllegalArgumentException.class, () -> new LinkSshLocalApiFilter(session, Set.of("null")));
+        assertThrows(NullPointerException.class, () -> new LinkSshLocalApiFilter(null, Set.of(ORIGIN), com.lavyoung.ai.linkssh.testsupport.HttpProblemTestSupport.httpProblems()));
+        assertThrows(NullPointerException.class, () -> new LinkSshLocalApiFilter(session, null, com.lavyoung.ai.linkssh.testsupport.HttpProblemTestSupport.httpProblems()));
+        assertThrows(IllegalArgumentException.class, () -> new LinkSshLocalApiFilter(session, Set.of(), com.lavyoung.ai.linkssh.testsupport.HttpProblemTestSupport.httpProblems()));
+        assertThrows(IllegalArgumentException.class, () -> new LinkSshLocalApiFilter(session, Set.of(" "), com.lavyoung.ai.linkssh.testsupport.HttpProblemTestSupport.httpProblems()));
+        assertThrows(IllegalArgumentException.class, () -> new LinkSshLocalApiFilter(session, Set.of("*"), com.lavyoung.ai.linkssh.testsupport.HttpProblemTestSupport.httpProblems()));
+        assertThrows(IllegalArgumentException.class, () -> new LinkSshLocalApiFilter(session, Set.of("null"), com.lavyoung.ai.linkssh.testsupport.HttpProblemTestSupport.httpProblems()));
     }
 
     @Test
@@ -278,7 +278,7 @@ class LinkSshLocalApiFilterTest {
         var response = invoke(filter, request, called);
         assertNotNull(called.get().getUserPrincipal());
         assertEquals(ORIGIN, response.getHeader("Access-Control-Allow-Origin"));
-        assertEquals("Location", response.getHeader("Access-Control-Expose-Headers"));
+        assertEquals("Location, Content-Language", response.getHeader("Access-Control-Expose-Headers"));
         assertNull(response.getHeader("Access-Control-Allow-Credentials"));
     }
 

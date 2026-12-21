@@ -239,7 +239,8 @@ class LinkSshLocalApiHttpConfigurationTest {
                     .withProperty("linkssh.local-api.allowed-origins", origins));
         }
         context.registerBean(LinkSshLocalApiSession.class, () -> session);
-        context.register(LinkSshLocalApiHttpConfiguration.class);
+        context.register(LinkSshLocalApiHttpConfiguration.class,
+            com.lavyoung.ai.linkssh.interfaces.internal.rest.support.ProblemHttpConfiguration.class);
         return context;
     }
 }

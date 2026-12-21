@@ -2,21 +2,19 @@ package com.lavyoung.ai.linkssh.interfaces.internal.rest.ssh;
 
 import com.lavyoung.ai.linkssh.execution.SshHostKeyManagement;
 import com.lavyoung.ai.linkssh.host.HostId;
+import com.lavyoung.ai.linkssh.interfaces.HttpProblems;
+import com.lavyoung.ai.linkssh.interfaces.internal.rest.host.HostHttpProblems;
 import com.lavyoung.ai.linkssh.interfaces.internal.rest.ssh.request.ConfirmHostKeyRequest;
 import com.lavyoung.ai.linkssh.interfaces.internal.rest.ssh.response.HostKeyChallengeResponse;
 import com.lavyoung.ai.linkssh.interfaces.internal.rest.support.CallerSession;
-import com.lavyoung.ai.linkssh.interfaces.internal.rest.support.HttpProblems;
 import jakarta.validation.Valid;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-import java.time.Duration;
 import java.util.UUID;
 
 /**
@@ -35,15 +33,16 @@ import java.util.UUID;
 public class SshHostKeyController {
 
     /**
-     * 本入口等待公钥探测结果的最长时间。
-     */
-    private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(10);
-
-    /**
      * 提供服务器身份探测与受控确认的公开应用能力。
      */
     @NonNull
     private final SshHostKeyManagement hostKeyManagement;
+
+    @NonNull
+    private final HttpProblems httpProblems;
+
+    @NonNull
+    private final SshTimeoutProperties timeouts;
 
     /**
      * 探测已保存主机的公钥，并返回需要用户确认的信息。
@@ -62,7 +61,7 @@ public class SshHostKeyController {
     @PostMapping("/probe")
     public ResponseEntity<?> probe(@PathVariable("hostId") UUID hostId, CallerSession caller) throws InterruptedException {
         SshHostKeyManagement.ProbeCommand command = new SshHostKeyManagement.ProbeCommand(
-            caller.sessionId(), new HostId(hostId), PROBE_TIMEOUT);
+            caller.sessionId(), new HostId(hostId), timeouts.probe());
         SshHostKeyManagement.ProbeResult result;
         try {
             result = hostKeyManagement.probe(command);
@@ -75,14 +74,13 @@ public class SshHostKeyController {
                 ResponseEntity.ok(HostKeyChallengeResponse.from(challenge));
 
             case SshHostKeyManagement.ProbeRejection rejection -> switch (rejection) {
-                case HOST_NOT_FOUND -> hostKeyFailure(HttpStatus.NOT_FOUND, "HOST.NOT_FOUND");
+                case HOST_NOT_FOUND -> httpProblems.response(HostHttpProblems.NOT_FOUND);
 
-                case ENDPOINT_CHANGED -> hostKeyFailure(HttpStatus.CONFLICT, "EXECUTION.HOST_KEY_ENDPOINT_CHANGED");
+                case ENDPOINT_CHANGED -> httpProblems.response(SshHttpProblems.HOST_KEY_ENDPOINT_CHANGED);
 
-                case HOST_ALREADY_TRUSTED -> hostKeyFailure(HttpStatus.CONFLICT, "EXECUTION.HOST_ALREADY_TRUSTED");
+                case HOST_ALREADY_TRUSTED -> httpProblems.response(SshHttpProblems.HOST_ALREADY_TRUSTED);
 
-                case CAPACITY_EXCEEDED ->
-                    hostKeyFailure(HttpStatus.SERVICE_UNAVAILABLE, "EXECUTION.HOST_KEY_PROBE_BUSY");
+                case CAPACITY_EXCEEDED -> httpProblems.response(SshHttpProblems.HOST_KEY_PROBE_BUSY);
             };
         };
     }
@@ -104,40 +102,11 @@ public class SshHostKeyController {
 
         return switch (hostKeyManagement.confirm(command)) {
             case CONFIRMED -> ResponseEntity.noContent().build();
-            case HOST_NOT_FOUND -> confirmationFailure(HttpStatus.NOT_FOUND, "HOST.NOT_FOUND");
-            case INVALID_CONFIRMATION ->
-                confirmationFailure(HttpStatus.CONFLICT, "EXECUTION.HOST_KEY_CONFIRMATION_INVALID");
-            case ENDPOINT_CHANGED -> confirmationFailure(HttpStatus.CONFLICT, "EXECUTION.HOST_KEY_ENDPOINT_CHANGED");
-            case HOST_KEY_CONFLICT -> confirmationFailure(HttpStatus.CONFLICT, "EXECUTION.HOST_KEY_CONFLICT");
+            case HOST_NOT_FOUND -> httpProblems.response(HostHttpProblems.NOT_FOUND);
+            case INVALID_CONFIRMATION -> httpProblems.response(SshHttpProblems.HOST_KEY_CONFIRMATION_INVALID);
+            case ENDPOINT_CHANGED -> httpProblems.response(SshHttpProblems.HOST_KEY_ENDPOINT_CHANGED);
+            case HOST_KEY_CONFLICT -> httpProblems.response(SshHttpProblems.HOST_KEY_CONFLICT);
         };
     }
 
-    /**
-     * 使用统一组件构造确认用例的问题响应。
-     *
-     * @param status 确认结果对应的 HTTP 状态
-     * @param code   代码中定义的稳定错误码
-     * @return 使用确认用例受控文案的问题响应
-     */
-    private static ResponseEntity<ProblemDetail> confirmationFailure(HttpStatus status, String code) {
-        ProblemDetail problem = HttpProblems.create(status, "SSH host key confirmation rejected", "SSH host key confirmation could not be completed.", code);
-        return HttpProblems.responseBuilder(problem).build();
-    }
-
-    /**
-     * 为主机身份操作的业务拒绝提供统一受控文案。
-     *
-     * @param status 对应的 HTTP 状态
-     * @param code   对应的稳定错误码
-     * @return 使用公共组件构造的问题响应
-     */
-    private static ResponseEntity<ProblemDetail> hostKeyFailure(HttpStatus status, String code) {
-        ProblemDetail problem = HttpProblems.create(
-            status,
-            "SSH host key operation rejected",
-            "SSH host key operation could not be completed.",
-            code
-        );
-        return HttpProblems.responseBuilder(problem).build();
-    }
 }

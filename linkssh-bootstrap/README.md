@@ -167,6 +167,16 @@ java -jar linkssh-bootstrap\target\linkssh-bootstrap-0.1.0-SNAPSHOT.jar
 
 ## 模块化验证
 
+HTTP 问题响应按 ADR-0012 由 Interfaces 公开 HttpProblems 门面统一实现。
+本地过滤器通过构造器注入该门面，拒绝响应与 MVC 共用枚举、MessageSource、语言
+协商及 ProblemDetail JSON 转换器；Bootstrap 不访问 interfaces.internal。
+过滤器仍负责认证、来源、CORS 和 no-store。Accept-Language 允许跨域发送，
+Content-Language 可由客户端读取，原有身份绑定及 Bearer 挑战保持不变。
+
+SSH 等待策略可在部署配置覆盖 linkssh.ssh.timeouts 的 probe、connect、
+authentication、close（例如 probe: 15s）；定义与校验在 Interfaces，
+默认值只维护一份，不能通过配置突破 Execution 的探测安全上限。
+
 项目使用 Spring Modulith 验证应用模块边界。
 
 每次执行：

@@ -5,20 +5,19 @@ import com.lavyoung.ai.linkssh.execution.SshSessionId;
 import com.lavyoung.ai.linkssh.execution.SshSessionManagement;
 import com.lavyoung.ai.linkssh.execution.SshSessionStatus;
 import com.lavyoung.ai.linkssh.host.HostId;
+import com.lavyoung.ai.linkssh.interfaces.HttpProblems;
+import com.lavyoung.ai.linkssh.interfaces.internal.rest.host.HostHttpProblems;
 import com.lavyoung.ai.linkssh.interfaces.internal.rest.ssh.request.ConnectSessionRequest;
 import com.lavyoung.ai.linkssh.interfaces.internal.rest.ssh.response.SessionStatusResponse;
-import com.lavyoung.ai.linkssh.interfaces.internal.rest.support.HttpProblems;
 import jakarta.validation.Valid;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.net.URI;
-import java.time.Duration;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -37,26 +36,19 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class SshSessionController {
 
-    /**
-     * 建立网络连接的最大等待时间。
-     */
-    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
 
-    /**
-     * 完成 SSH 身份认证的最大等待时间。
-     */
-    private static final Duration AUTHENTICATION_TIMEOUT = Duration.ofSeconds(10);
-
-    /**
-     * 等待底层 SSH 连接关闭的最大时间。
-     */
-    private static final Duration CLOSE_TIMEOUT = Duration.ofSeconds(5);
 
     /**
      * 提供 SSH 会话管理的公开应用能力。
      */
     @NonNull
     private final SshSessionManagement sessionManagement;
+
+    @NonNull
+    private final HttpProblems httpProblems;
+
+    @NonNull
+    private final SshTimeoutProperties timeouts;
 
     /**
      * 根据已保存的主机配置建立新会话。
@@ -70,13 +62,13 @@ public class SshSessionController {
         SshSessionManagement.ConnectCommand command = new SshSessionManagement.ConnectCommand(
             SshSessionId.newId(),
             new HostId(request.hostId()),
-            CONNECT_TIMEOUT,
-            AUTHENTICATION_TIMEOUT
+            timeouts.connect(),
+            timeouts.authentication()
         );
 
         Optional<SshConnectionResult> result = sessionManagement.connect(command);
         if (result.isEmpty()) {
-            return ResponseEntity.notFound().build();
+            return httpProblems.response(HostHttpProblems.NOT_FOUND);
         }
 
         return switch (result.orElseThrow()) {
@@ -90,15 +82,10 @@ public class SshSessionController {
             case SshConnectionResult.Failed failed -> connectFailure(failed);
 
             case SshConnectionResult.ConfigurationRequired required -> {
-                ProblemDetail problem = HttpProblems.create(
-                    HttpStatus.CONFLICT,
-                    "SSH configuration required",
-                    "Host configuration requires user action before connecting.",
-                    "EXECUTION.CONFIGURATION_REQUIRED"
-                );
+                ProblemDetail problem = httpProblems.create(SshHttpProblems.CONFIGURATION_REQUIRED);
                 problem.setProperty("credentialRequired", required.credentialRequired());
                 problem.setProperty("hostKeyTrustRequired", required.hostKeyTrustRequired());
-                yield HttpProblems.responseBuilder(problem).build();
+                yield httpProblems.responseBuilder(problem).build();
             }
         };
     }
@@ -110,11 +97,11 @@ public class SshSessionController {
      * @return 已注册会话返回 200 和状态，不存在时返回 404
      */
     @GetMapping("/{sessionId}")
-    public ResponseEntity<SessionStatusResponse> findStatus(@PathVariable("sessionId") UUID sessionId) {
+    public ResponseEntity<?> findStatus(@PathVariable("sessionId") UUID sessionId) {
         return sessionManagement.findStatus(new SshSessionId(sessionId))
             .map(status -> new SessionStatusResponse(sessionId, status.name()))
-            .map(ResponseEntity::ok)
-            .orElseGet(() -> ResponseEntity.notFound().build());
+            .<ResponseEntity<?>>map(ResponseEntity::ok)
+            .orElseGet(() -> httpProblems.response(SshHttpProblems.SESSION_NOT_FOUND));
     }
 
     /**
@@ -128,7 +115,7 @@ public class SshSessionController {
      */
     @DeleteMapping("/{sessionId}")
     public ResponseEntity<Void> disconnect(@PathVariable("sessionId") UUID sessionId) {
-        sessionManagement.disconnect(new SshSessionId(sessionId), CLOSE_TIMEOUT);
+        sessionManagement.disconnect(new SshSessionId(sessionId), timeouts.close());
         return ResponseEntity.noContent().build();
     }
 
@@ -139,23 +126,20 @@ public class SshSessionController {
      * @return 包含失败分类及会话标识的问题响应
      */
     private ResponseEntity<ProblemDetail> connectFailure(SshConnectionResult.Failed failed) {
-        HttpStatus status = switch (failed.failure()) {
-            case CREDENTIAL_UNAVAILABLE, HOST_KEY_MISMATCH -> HttpStatus.CONFLICT;
-            case AUTHENTICATION_FAILED -> HttpStatus.UNPROCESSABLE_CONTENT;
-            case CONNECTION_TIMEOUT -> HttpStatus.GATEWAY_TIMEOUT;
-            case HOST_UNREACHABLE -> HttpStatus.BAD_GATEWAY;
-            case CLIENT_UNAVAILABLE -> HttpStatus.SERVICE_UNAVAILABLE;
-            case UNEXPECTED_FAILURE -> HttpStatus.INTERNAL_SERVER_ERROR;
+        SshHttpProblems definition = switch (failed.failure()) {
+            case CREDENTIAL_UNAVAILABLE -> SshHttpProblems.CREDENTIAL_UNAVAILABLE;
+            case HOST_KEY_MISMATCH -> SshHttpProblems.HOST_KEY_MISMATCH;
+            case AUTHENTICATION_FAILED -> SshHttpProblems.AUTHENTICATION_FAILED;
+            case CONNECTION_TIMEOUT -> SshHttpProblems.CONNECTION_TIMEOUT;
+            case HOST_UNREACHABLE -> SshHttpProblems.HOST_UNREACHABLE;
+            case CLIENT_UNAVAILABLE -> SshHttpProblems.CLIENT_UNAVAILABLE;
+            case UNEXPECTED_FAILURE -> SshHttpProblems.UNEXPECTED_FAILURE;
         };
 
-        ProblemDetail problem = HttpProblems.create(
-            status,
-            "SSH connection failed",
-            "SSH connection could not be established."
-        );
+        ProblemDetail problem = httpProblems.create(definition);
         problem.setProperty("failure", failed.failure().name());
         problem.setProperty("sessionId", failed.sessionId().value());
 
-        return HttpProblems.responseBuilder(problem).build();
+        return httpProblems.responseBuilder(problem).build();
     }
 }

@@ -14,6 +14,8 @@ import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.*;
 
+import static com.lavyoung.ai.linkssh.execution.SshHostKeyManagement.MAX_PROBE_TIMEOUT;
+
 /**
  * 使用 Apache MINA SSHD 探测服务器主机公钥。
  *
@@ -27,11 +29,6 @@ import java.util.concurrent.*;
  * @since 0.1.0
  */
 final class ApacheMinaHostKeyProbeAdapter implements SshHostKeyProbePort {
-
-    /**
-     * 单次探测允许的最长调用等待时间。
-     */
-    private static final Duration MAX_TIMEOUT = Duration.ofSeconds(30);
 
     /**
      * 限制同时运行或仍在清理中的探测任务。
@@ -62,7 +59,7 @@ final class ApacheMinaHostKeyProbeAdapter implements SshHostKeyProbePort {
     public Observation probe(SshEndpoint endpoint, Duration timeout) throws InterruptedException {
         Objects.requireNonNull(endpoint, "SSH endpoint must not be null");
         Objects.requireNonNull(timeout, "Probe timeout must not be null");
-        if (timeout.isZero() || timeout.isNegative() || timeout.compareTo(MAX_TIMEOUT) > 0) {
+        if (timeout.isZero() || timeout.isNegative() || timeout.compareTo(MAX_PROBE_TIMEOUT) > 0) {
             throw new IllegalArgumentException("Probe timeout must be positive and at most 30 seconds");
         }
 

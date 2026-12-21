@@ -2,6 +2,7 @@ package com.lavyoung.ai.linkssh.interfaces.internal.rest.host;
 
 import com.lavyoung.ai.linkssh.host.HostId;
 import com.lavyoung.ai.linkssh.host.HostManagement;
+import com.lavyoung.ai.linkssh.interfaces.HttpProblems;
 import com.lavyoung.ai.linkssh.interfaces.internal.rest.host.request.HostConfigurationRequest;
 import com.lavyoung.ai.linkssh.interfaces.internal.rest.host.response.CreateHostResponse;
 import com.lavyoung.ai.linkssh.interfaces.internal.rest.host.response.HostResponse;
@@ -9,14 +10,7 @@ import jakarta.validation.Valid;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.DeleteMapping;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.PutMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 import java.net.URI;
 import java.util.List;
@@ -42,6 +36,9 @@ public class HostController {
     @NonNull
     private final HostManagement hostManagement;
 
+    @NonNull
+    private final HttpProblems httpProblems;
+
     /**
      * 创建并保存主机配置。
      *
@@ -64,14 +61,14 @@ public class HostController {
      * @return 更新成功返回 HTTP 204，主机不存在返回 HTTP 404
      */
     @PutMapping("/{hostId}")
-    public ResponseEntity<Void> update(@PathVariable("hostId") UUID hostId,
-                                       @Valid @RequestBody HostConfigurationRequest request) {
+    public ResponseEntity<?> update(@PathVariable("hostId") UUID hostId,
+                                    @Valid @RequestBody HostConfigurationRequest request) {
         boolean updated = hostManagement.update(
             request.toUpdateCommand(new HostId(hostId))
         );
 
         if (!updated) {
-            return ResponseEntity.notFound().build();
+            return httpProblems.response(HostHttpProblems.NOT_FOUND);
         }
 
         return ResponseEntity.noContent().build();
@@ -86,11 +83,11 @@ public class HostController {
      * @return 实际删除返回 HTTP 204，主机不存在返回 HTTP 404
      */
     @DeleteMapping("/{hostId}")
-    public ResponseEntity<Void> delete(@PathVariable("hostId") UUID hostId) {
+    public ResponseEntity<?> delete(@PathVariable("hostId") UUID hostId) {
         boolean deleted = hostManagement.delete(new HostId(hostId));
 
         if (!deleted) {
-            return ResponseEntity.notFound().build();
+            return httpProblems.response(HostHttpProblems.NOT_FOUND);
         }
         return ResponseEntity.noContent().build();
     }
@@ -114,7 +111,7 @@ public class HostController {
      * @return 主机存在时返回 HTTP 200 和详情，不存在时返回 HTTP 404
      */
     @GetMapping("/{hostId}")
-    public ResponseEntity<HostResponse> findById(@PathVariable("hostId") UUID hostId) {
+    public ResponseEntity<?> findById(@PathVariable("hostId") UUID hostId) {
         return hostManagement.findById(new HostId(hostId))
             .map(HostResponse::from)
             .map(ResponseEntity::ok)

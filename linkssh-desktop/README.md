@@ -223,6 +223,10 @@ npm run tauri dev
 
 ## 安全边界
 
+请求层统一使用 backend-language.ts 读取当前 i18next 语言，发送 zh-CN/en-US
+Accept-Language；页面不逐个设置语言头。服务端 title/detail 已本地化，客户端
+仍只依赖稳定 code 判断行为，错误正文不进入全局 Store 或持久化状态。
+
 - Tauri Capability 必须遵循最小权限原则。
 - 前端不得直接获得不受控的 Shell、文件系统或凭据访问能力。
 - 远程执行、风险判断和凭据管理必须通过 LinkSSH 后端公开 API 完成。

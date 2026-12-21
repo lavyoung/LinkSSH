@@ -1,184 +1,168 @@
 package com.lavyoung.ai.linkssh.interfaces.internal.rest.support;
 
+import com.lavyoung.ai.linkssh.interfaces.HttpProblemDefinition;
+import com.lavyoung.ai.linkssh.interfaces.HttpProblems;
+import com.lavyoung.ai.linkssh.interfaces.LocalApiHttpProblems;
+import com.lavyoung.ai.linkssh.interfaces.internal.rest.host.HostHttpProblems;
+import com.lavyoung.ai.linkssh.testsupport.HttpProblemTestSupport;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.http.*;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.Executors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * 验证公共问题响应的状态一致性、请求隔离和扩展能力。
- *
- * <p>只验证组件契约，不替代实际 Controller、认证过滤器及 MVC 装配测试。</p>
- *
- * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
- * @since 0.1.0
+ * 验证真实资源、统一响应和过滤器输出，包含并发语言隔离及资源完整性。
  */
 class HttpProblemsTest {
+    private final HttpProblems problems = HttpProblemTestSupport.httpProblems();
 
-    @Test
-    void shouldReturnCompleteResponseFromDefinition() {
-        var spec = new HttpProblemSpec(HttpStatus.CONFLICT, "EXECUTION.CONFIGURATION_REQUIRED",
-            "Configuration required", "Complete the host configuration.");
+    @AfterEach
+    void clearLocale() {
+        LocaleContextHolder.resetLocaleContext();
+    }
 
-        ResponseEntity<ProblemDetail> response = HttpProblems.response(spec);
-
-        assertEquals(spec.status(), response.getStatusCode());
+    @ParameterizedTest
+    @CsvSource({"zh-CN,zh-CN,主机不存在", "en-US,en-US,Host not found"})
+    void shouldResolveCompleteResponseWithoutChangingItsCode(String language, String tag, String title) {
+        LocaleContextHolder.setLocale(Locale.forLanguageTag(language));
+        var response = problems.response(HostHttpProblems.NOT_FOUND);
+        assertEquals(HttpStatus.NOT_FOUND, response.getStatusCode());
         assertEquals(MediaType.APPLICATION_PROBLEM_JSON, response.getHeaders().getContentType());
-        ProblemDetail body = response.getBody();
-        assertNotNull(body);
-        assertEquals(spec.status().value(), body.getStatus());
-        assertEquals(spec.title(), body.getTitle());
-        assertEquals(spec.detail(), body.getDetail());
-        assertEquals(spec.code(), body.getProperties().get("code"));
+        assertEquals(tag, response.getHeaders().getFirst(HttpHeaders.CONTENT_LANGUAGE));
+        assertTrue(response.getHeaders().getVary().contains(HttpHeaders.ACCEPT_LANGUAGE));
+        assertEquals(title, response.getBody().getTitle());
+        assertEquals("HOST.NOT_FOUND", response.getBody().getProperties().get("code"));
         assertNull(response.getHeaders().getFirst(HttpHeaders.CACHE_CONTROL));
         assertNull(response.getHeaders().getFirst(HttpHeaders.WWW_AUTHENTICATE));
     }
 
     @Test
-    void shouldReuseDefinitionWithoutSharingMutableResponseState() {
-        var spec = new HttpProblemSpec(HttpStatus.CONFLICT, "EXECUTION.CONFIGURATION_REQUIRED",
-            "Configuration required", "Complete the host configuration.");
-        ProblemDetail extended = HttpProblems.create(spec);
-        extended.setProperty("credentialRequired", true);
-        extended.setTitle("Changed response title");
-        var first = HttpProblems.response(spec);
-        var second = HttpProblems.response(spec);
-
-        assertNotSame(extended, first.getBody());
-        assertNotSame(first.getBody(), second.getBody());
-        assertEquals("Configuration required", spec.title());
-        assertEquals(spec.title(), first.getBody().getTitle());
-        assertFalse(first.getBody().getProperties().containsKey("credentialRequired"));
-        first.getBody().setProperty("firstResponseOnly", true);
-        assertFalse(second.getBody().getProperties().containsKey("firstResponseOnly"));
-    }
-
-    @Test
-    void shouldSupportSafeExtensionsForDefinedProblem() {
-        var spec = new HttpProblemSpec(HttpStatus.CONFLICT, "EXECUTION.CONFIGURATION_REQUIRED",
-            "Configuration required", "Complete the host configuration.");
-        ProblemDetail problem = HttpProblems.create(spec);
-        problem.setProperty("credentialRequired", true);
-
-        ResponseEntity<ProblemDetail> response = HttpProblems.responseBuilder(problem)
+    void shouldCreateIndependentResponsesAndPreserveSafeExtensions() {
+        var first = problems.create(HostHttpProblems.NOT_FOUND);
+        first.setProperty("requestId", "synthetic-request");
+        first.setTitle("Changed response only");
+        var next = problems.response(HostHttpProblems.NOT_FOUND);
+        assertNotSame(first, next.getBody());
+        assertNotEquals(first.getTitle(), next.getBody().getTitle());
+        assertFalse(next.getBody().getProperties().containsKey("requestId"));
+        ResponseEntity<ProblemDetail> extended = problems.responseBuilder(first)
             .header(HttpHeaders.CACHE_CONTROL, "no-store").build();
-
-        assertEquals(spec.status(), response.getStatusCode());
-        assertEquals(spec.code(), response.getBody().getProperties().get("code"));
-        assertEquals(true, response.getBody().getProperties().get("credentialRequired"));
-        assertEquals("no-store", response.getHeaders().getFirst(HttpHeaders.CACHE_CONTROL));
-    }
-
-    @Test
-    void shouldRejectIncompleteDefinitionBeforeItCanBeUsedByAnEndpoint() {
-        assertThrows(NullPointerException.class, () -> new HttpProblemSpec(null, "HOST.NOT_FOUND", "Missing", "Host is missing."));
-        assertThrows(NullPointerException.class, () -> new HttpProblemSpec(HttpStatus.NOT_FOUND, null, "Missing", "Host is missing."));
-        assertThrows(NullPointerException.class, () -> new HttpProblemSpec(HttpStatus.NOT_FOUND, "HOST.NOT_FOUND", null, "Host is missing."));
-        assertThrows(NullPointerException.class, () -> new HttpProblemSpec(HttpStatus.NOT_FOUND, "HOST.NOT_FOUND", "Missing", null));
-        assertThrows(NullPointerException.class, () -> HttpProblems.create(null));
-        assertThrows(NullPointerException.class, () -> HttpProblems.response(null));
+        assertEquals("synthetic-request", extended.getBody().getProperties().get("requestId"));
+        assertEquals("no-store", extended.getHeaders().getFirst(HttpHeaders.CACHE_CONTROL));
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"", " ", "\n"})
-    void shouldRejectBlankDefinitionTextAndParameterBasedTextConsistently(String text) {
-        assertThrows(IllegalArgumentException.class, () -> new HttpProblemSpec(
-            HttpStatus.NOT_FOUND, "HOST.NOT_FOUND", text, "Host is missing."));
-        assertThrows(IllegalArgumentException.class, () -> new HttpProblemSpec(
-            HttpStatus.NOT_FOUND, "HOST.NOT_FOUND", "Missing", text));
-        assertThrows(IllegalArgumentException.class, () -> HttpProblems.create(
-            HttpStatus.NOT_FOUND, text, "Host is missing."));
-        assertThrows(IllegalArgumentException.class, () -> HttpProblems.create(
-            HttpStatus.NOT_FOUND, "Missing", text));
-    }
-
-    @ParameterizedTest
-    @ValueSource(ints = {400, 409, 422, 503})
-    void shouldBindHttpStatusAndBodyWithoutLosingCode(int status) {
-        ProblemDetail problem = HttpProblems.create(HttpStatus.valueOf(status),
-            "Operation rejected", "The operation could not be completed.", "EXECUTION.OPERATION_REJECTED");
-
-        ResponseEntity<ProblemDetail> response = HttpProblems.responseBuilder(problem).build();
-
-        assertEquals(status, response.getStatusCode().value());
-        assertSame(problem, response.getBody());
-        assertEquals(status, response.getBody().getStatus());
-        assertEquals(MediaType.APPLICATION_PROBLEM_JSON, response.getHeaders().getContentType());
-        assertEquals("EXECUTION.OPERATION_REJECTED", response.getBody().getProperties().get("code"));
+    @CsvSource({"en-GB,en-US", "en,en-US", "zh-TW,zh-CN", "fr-FR,zh-CN",
+        "'en-US;q=0.4,zh-CN;q=0.9',zh-CN", "'fr-FR;q=1,en-US;q=0.8',en-US"})
+    void shouldResolveLanguageBeforeMvcWithoutLosingCorsHeaders(String accept, String expected) throws Exception {
+        LocaleContextHolder.setLocale(Locale.JAPANESE); // Caller thread must not control filter language.
+        var request = new MockHttpServletRequest();
+        request.addHeader(HttpHeaders.ACCEPT_LANGUAGE, accept);
+        var response = new MockHttpServletResponse();
+        response.addHeader(HttpHeaders.VARY, "Origin");
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        problems.write(LocalApiHttpProblems.UNAUTHORIZED, request, response);
+        assertEquals(401, response.getStatus());
+        assertEquals(expected, response.getHeader(HttpHeaders.CONTENT_LANGUAGE));
+        assertEquals("no-store", response.getHeader(HttpHeaders.CACHE_CONTROL));
+        assertTrue(response.getHeaders(HttpHeaders.VARY).contains("Origin"));
+        assertTrue(response.getHeaders(HttpHeaders.VARY).contains(HttpHeaders.ACCEPT_LANGUAGE));
+        var json = JsonMapper.builder().build().readTree(response.getContentAsString(StandardCharsets.UTF_8));
+        assertEquals("LOCAL_API.UNAUTHORIZED", json.get("code").asString());
+        assertEquals(401, json.get("status").asInt());
+        assertFalse(json.has("properties"), "ProblemDetail properties must be flat");
     }
 
     @Test
-    void shouldKeepResponsesIndependentAcrossCalls() {
-        ProblemDetail first = HttpProblems.create(HttpStatus.CONFLICT,
-            "Configuration required", "Complete the host configuration.", "EXECUTION.CONFIGURATION_REQUIRED");
-        ProblemDetail second = HttpProblems.create(HttpStatus.CONFLICT,
-            "Configuration required", "Complete the host configuration.", "EXECUTION.CONFIGURATION_REQUIRED");
-
-        first.setProperty("credentialRequired", true);
-        first.setTitle("Changed for the first response");
-
-        assertNotSame(first, second);
-        assertEquals("Configuration required", second.getTitle());
-        assertFalse(second.getProperties().containsKey("credentialRequired"));
+    void shouldUseChineseWithoutLanguageAndAvoidRewritingCommittedResponse() throws Exception {
+        var response = new MockHttpServletResponse();
+        problems.write(HostHttpProblems.NOT_FOUND, new MockHttpServletRequest(), response);
+        assertEquals("zh-CN", response.getHeader(HttpHeaders.CONTENT_LANGUAGE));
+        response.flushBuffer();
+        String before = response.getContentAsString();
+        problems.write(LocalApiHttpProblems.UNAUTHORIZED, new MockHttpServletRequest(), response);
+        assertEquals(before, response.getContentAsString());
+        assertEquals(404, response.getStatus());
     }
 
     @Test
-    void shouldPreserveSafeExtensionsAndCallerHeadersWithoutChoosingCachePolicy() {
-        ProblemDetail problem = HttpProblems.create(HttpStatus.UNAUTHORIZED,
-            "Authentication required", "An authenticated session is required.", "LOCAL_API.UNAUTHORIZED");
-        problem.setProperty("requestId", "synthetic-request");
-
-        ResponseEntity<ProblemDetail> response = HttpProblems.responseBuilder(problem)
-            .header(HttpHeaders.WWW_AUTHENTICATE, "Bearer")
-            .header(HttpHeaders.CACHE_CONTROL, "no-store")
-            .build();
-
-        assertEquals("Bearer", response.getHeaders().getFirst(HttpHeaders.WWW_AUTHENTICATE));
-        assertEquals("no-store", response.getHeaders().getFirst(HttpHeaders.CACHE_CONTROL));
-        assertEquals("synthetic-request", response.getBody().getProperties().get("requestId"));
-
-        ResponseEntity<ProblemDetail> withoutPolicy = HttpProblems.responseBuilder(problem).build();
-        assertNull(withoutPolicy.getHeaders().getFirst(HttpHeaders.CACHE_CONTROL));
-        assertNull(withoutPolicy.getHeaders().getFirst(HttpHeaders.WWW_AUTHENTICATE));
-    }
-
-    @ParameterizedTest
-    @ValueSource(ints = {200, 302})
-    void shouldRejectNonErrorStatusesAtBothConstructionEntries(int status) {
-        assertThrows(IllegalArgumentException.class, () -> new HttpProblemSpec(
-            HttpStatus.valueOf(status), "HOST.NOT_FOUND", "Invalid status", "This is a programming error."));
-        assertThrows(IllegalArgumentException.class, () -> HttpProblems.create(
-            HttpStatus.valueOf(status), "Invalid status", "This is a programming error."));
-        assertThrows(IllegalArgumentException.class, () ->
-            HttpProblems.responseBuilder(ProblemDetail.forStatus(status)));
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"", "EXECUTION", "execution.FAILURE", "EXECUTION.failure",
-        "EXECUTION.FAILURE ", "EXECUTION.FAILURE\n", "EXECUTION..FAILURE"})
-    void shouldRejectCodesThatTheClientCannotRecognize(String code) {
-        assertThrows(IllegalArgumentException.class, () -> new HttpProblemSpec(
-            HttpStatus.CONFLICT, code, "Operation rejected", "The operation could not be completed."));
-        assertThrows(IllegalArgumentException.class, () -> HttpProblems.create(
-            HttpStatus.CONFLICT, "Operation rejected", "The operation could not be completed.", code));
+    void shouldReturnSafeFallbackForMissingKeys() {
+        HttpProblemDefinition missing = new TestDefinition(HttpStatus.CONFLICT, "TEST.MISSING");
+        var response = problems.response(missing);
+        assertEquals("请求失败", response.getBody().getTitle());
+        assertEquals("TEST.MISSING", response.getBody().getProperties().get("code"));
+        assertFalse(response.getBody().getDetail().contains("problems."));
     }
 
     @Test
-    void shouldAcceptTheCodeLengthLimitAndRejectOverflow() {
-        String longestCode = "EXECUTION." + "A".repeat(118);
-
-        ProblemDetail accepted = HttpProblems.create(HttpStatus.CONFLICT,
-            "Operation rejected", "The operation could not be completed.", longestCode);
-
-        assertEquals(128, longestCode.length());
-        assertEquals(longestCode, accepted.getProperties().get("code"));
-        assertEquals(longestCode, new HttpProblemSpec(HttpStatus.CONFLICT, longestCode,
-            "Operation rejected", "The operation could not be completed.").code());
-        assertThrows(IllegalArgumentException.class, () -> new HttpProblemSpec(
-            HttpStatus.CONFLICT, longestCode + "A", "Operation rejected", "The operation could not be completed."));
-        assertThrows(IllegalArgumentException.class, () -> HttpProblems.create(
-            HttpStatus.CONFLICT, "Operation rejected", "The operation could not be completed.", longestCode + "A"));
+    void shouldKeepConcurrentLanguagesAndMutableBodiesIndependent() throws Exception {
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var results = new ArrayList<java.util.concurrent.Future<?>>();
+            for (int index = 0; index < 100; index++) {
+                boolean english = index % 2 == 0;
+                results.add(executor.submit(() -> {
+                    try {
+                        LocaleContextHolder.setLocale(english ? Locale.US : Locale.SIMPLIFIED_CHINESE);
+                        var response = problems.response(HostHttpProblems.NOT_FOUND);
+                        assertEquals(english ? "Host not found" : "主机不存在", response.getBody().getTitle());
+                        response.getBody().setTitle("This response only");
+                    } finally {
+                        LocaleContextHolder.resetLocaleContext();
+                    }
+                }));
+            }
+            for (var result : results) result.get();
+        }
     }
+
+    @Test
+    void shouldHaveUniqueCodesAndCompleteMatchingResourceKeySets() throws Exception {
+        Set<String> codes = new HashSet<>();
+        Set<String> expected = new HashSet<>(Set.of("problems.generic.title", "problems.generic.detail"));
+        for (String name : List.of("com.lavyoung.ai.linkssh.interfaces.LocalApiHttpProblems",
+            "com.lavyoung.ai.linkssh.interfaces.internal.rest.host.HostHttpProblems",
+            "com.lavyoung.ai.linkssh.interfaces.internal.rest.ssh.SshHttpProblems",
+            "com.lavyoung.ai.linkssh.interfaces.internal.rest.support.RequestHttpProblems")) {
+            for (Object value : Class.forName(name).getEnumConstants()) {
+                HttpProblemDefinition definition = (HttpProblemDefinition) value;
+                assertTrue(codes.add(definition.code()), "Duplicated code: " + definition.code());
+                expected.add(definition.titleKey());
+                expected.add(definition.detailKey());
+                LocaleContextHolder.setLocale(Locale.US);
+                assertEquals(definition.code(), problems.response(definition).getBody().getProperties().get("code"));
+            }
+        }
+        for (String locale : List.of("zh_CN", "en_US")) {
+            Properties resource = new Properties();
+            try (var input = getClass().getResourceAsStream("/i18n/problems_" + locale + ".properties")) {
+                assertNotNull(input);
+                resource.load(new InputStreamReader(input, StandardCharsets.UTF_8));
+            }
+            assertEquals(expected, resource.stringPropertyNames());
+            assertTrue(resource.values().stream().allMatch(value -> !value.toString().isBlank()));
+        }
+    }
+
+    @Test
+    void shouldRejectInvalidDefinitionsAndBodies() {
+        assertThrows(NullPointerException.class, () -> problems.create(null));
+        assertThrows(NullPointerException.class, () -> problems.response(null));
+        assertThrows(IllegalArgumentException.class, () -> problems.response(new TestDefinition(HttpStatus.OK, "TEST.INVALID")));
+        assertThrows(IllegalArgumentException.class, () -> problems.response(new TestDefinition(HttpStatus.CONFLICT, "invalid")));
+        assertThrows(IllegalArgumentException.class, () -> problems.responseBuilder(ProblemDetail.forStatus(200)));
+    }
+
+    private record TestDefinition(HttpStatus status, String code) implements HttpProblemDefinition { }
 }

@@ -1,8 +1,10 @@
 package com.lavyoung.ai.linkssh.interfaces.internal.rest.support;
 
+import com.lavyoung.ai.linkssh.interfaces.HttpProblems;
+import com.lavyoung.ai.linkssh.interfaces.LocalApiHttpProblems;
+import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -19,7 +21,9 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
  */
 @RestControllerAdvice(basePackages = "com.lavyoung.ai.linkssh.interfaces.internal.rest")
 @Profile("local-windows")
+@RequiredArgsConstructor
 public class LocalApiAuthenticationAdvice {
+    private final HttpProblems httpProblems;
 
     /**
      * 返回固定安全文案及 Bearer 认证挑战。
@@ -28,12 +32,8 @@ public class LocalApiAuthenticationAdvice {
      */
     @ExceptionHandler(LocalCallerSessionArgumentResolver.SessionRequiredException.class)
     public ResponseEntity<ProblemDetail> sessionRequired() {
-        ProblemDetail problem = HttpProblems.create(HttpStatus.UNAUTHORIZED,
-            "Local API authentication required",
-            "An authenticated local API session is required.",
-            "LOCAL_API.UNAUTHORIZED"
-        );
-        return HttpProblems.responseBuilder(problem)
+        ProblemDetail problem = httpProblems.create(LocalApiHttpProblems.UNAUTHORIZED);
+        return httpProblems.responseBuilder(problem)
             .header(HttpHeaders.WWW_AUTHENTICATE, "Bearer")
             .build();
     }

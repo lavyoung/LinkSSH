@@ -66,7 +66,7 @@ Profile。采用公开门面替身验证协议，不连接平台密钥链或真�
 已实现 POST /api/ssh-sessions，ConnectSessionRequest 仅包含 hostId，
 由后端生成会话 ID。成功返回 201、状态响应和 Location，未知主机返回 404；
 既有失败分类通过安全 ProblemDetail 映射为 409/422/504/502/503/500，携带
-failure 与 sessionId，不暴露底层异常。网络和认证各十秒，Controller 继续保持
+failure 与 sessionId，不暴露底层异常。网络和认证预算由 SshTimeoutProperties 管理，默认各十秒；Controller 继续保持
 local-windows Profile。会话 MVC 测试已扩展至 29 个，全部通过，包括连接到查询、
 断开的协议链路、全部失败映射和无 Profile 时禁用。凭据正文入口与前端对接尚未
 完成，不提前创建 SSE 或 WebSocket，也不提前实现远程模式装配。
@@ -99,27 +99,48 @@ linkssh-interfaces
 
 ## API 设计约束
 
-按 [ADR-0011](../docs/adr/0011-rest-component-reuse-and-maintainability.md) 执行：
-公共 HTTP 技术职责必须统一，不在每个 Controller 复制问题响应、身份解析和
-缓存/认证策略。规划组件位于 internal.rest.support；HttpProblems 统一问题响应
-构造，CallerSession 与 MVC 参数解析器适配已认证身份，实际需要的异常处理器
-负责协议异常映射。HttpProblems 已接入会话及主机信任 Controller，组件、会话、
-确认 HTTP 与架构共 81 项验证通过；CallerSession、本地专用 MVC 参数解析器、
-401 Advice 及 WebMvcConfigurer 注册已接通，Controller 已移除自身的 Principal
-解析。配置仅在 local-windows 启用，不假定远程认证主体名称也是 UUID。
-实际完成状态以 PROJECT_PLAN.md 第 11 节为准。
+按 [ADR-0011](../docs/adr/0011-rest-component-reuse-and-maintainability.md) 和
+[ADR-0012](../docs/adr/0012-localized-http-problem-facade.md) 执行。公共 HTTP
+技术职责统一，通过组合与构造器注入复用，不建立通用 BaseController。
 
-已新增不可变 HttpProblemSpec，在创建定义时集中验证状态、code 和受控文案；
-HttpProblems.response(spec) 直接生成完整问题响应，create(spec) 供添加明确的
-安全扩展字段。每次调用生成独立正文，定义可复用，不共享可变 ProblemDetail。
-本轮组件及确认/会话/架构合计 88 项通过；按功能集中的错误目录、Controller
-重复包装移除及 SSH 超时配置仍待后续步骤。
+- 根包公开 HttpProblemDefinition、HttpProblems 和 LocalApiHttpProblems，供
+  Controller、Advice 与 Bootstrap 前置过滤器共用；业务模块不依赖这些 HTTP 类型。
+- internal.rest.support 的 DefaultHttpProblems 是唯一实现；I18n 基于 MessageSource，
+  HttpProblemSpec 作为解析后的不可变快照校验状态、code 和文案。每次生成独立正文。
+- HostHttpProblems、SshHttpProblems、RequestHttpProblems 按功能维护枚举，只有
+  显式 code 和状态，资源键由 code 派生；HOST.NOT_FOUND 归 Host 枚举且只定义一次。
+- response (definition) 返回完整响应；create (definition) 允许添加安全扩展字段，
+  随后在同一请求上下文调用 responseBuilder (body)；write 用于 MVC 前的过滤器。
+  旧静态工厂、Controller 的重复失败包装和过滤器手拼 JSON 已删除。
+- 支持 zh-CN/en-US，默认中文；语言族及权重由共享 LocaleResolver 处理，禁用系统
+  Locale 回退。UTF-8 资源在 i18n/problems*.properties；缺键使用安全通用文案。
+  输出 application/problem+json、Content-Language，并合并 Vary: Accept-Language。
+- CallerSession 和本地专用 MVC 参数解析器复用已认证身份；local-windows 配置
+  不假定远程主体也是 UUID。LocalApiAuthenticationAdvice 只映射专用认证拒绝；
+  RequestProblemAdvice 只映射请求绑定与校验错误，不回显 rejectedValue。
+- 缺失主机及会话的 404 现在返回带稳定 code 的问题正文；成功响应保持原有契约。
+  不捕获全部 IllegalArgumentException、NPE 或 RuntimeException 转为客户端错误。
 
 首次确认现有路由为 POST /api/hosts/{hostId}/host-key/confirm，仅 local-windows
 启用，请求只有 confirmationId；成功 204，主机不存在 404，失效确认、目标变化
 或公钥冲突 409。由认证 Principal 绑定会话，不接受客户端身份或任意可信指纹。
 HTTP 回归使用真实本地认证过滤器和公开应用门面替身，不连接 SSH 或数据库。
-探测路由、密码入口及真实登录流程尚未交付。
+已新增 POST /api/hosts/{hostId}/host-key/probe，只取保存的主机目标，无请求体，
+成功返回八字段待确认信息；不存在 404，目标变化或已有信任 409，资源繁忙 503。
+当前入口及确认 HTTP 共 33 项，业务门面仍为替身。
+探测技术失败通过 SshHostKeyProblemAdvice 映射为 504/502/500；转换前由
+DiagnosticRecorder 记录一次有界脱敏诊断，响应只含稳定 code、文案和 errorId。
+原始异常 message 不进入诊断，异常关系/栈/字符均有上限，中断恢复标记后传播。
+这只覆盖探测边界，不代表完成全项目日志体系。密码入口及真实登录流程尚未交付。
+
+SshTimeoutProperties 在本模块绑定 linkssh.ssh.timeouts，probe/connect/authentication/
+close 默认 10s/10s/10s/5s，可由部署配置覆盖，启动时拒绝空值、非正值和溢出。
+probe 还受 Execution 公开的 30s 上限限制。默认值只在该记录声明，Controller 不再
+维护预算常量，不把进程生命周期等不同职责并入同一个全局常量类。
+
+组件、真实 MVC/过滤器及架构专项共 141 项通过，覆盖两种语言、资源完整性、
+并发隔离、安全兜底、配置绑定与非法配置。MVC 使用业务门面替身，不连接真实 SSH。
+最终全量构建与教程进度以 PROJECT_PLAN.md 为准。
 
 Controller 保留用例特有的结果到 HTTP 状态映射及 DTO 转换。身份解析不能替代
 认证和主机授权；过滤器拒绝不经过 MVC Advice，不能遗漏其契约测试。bootstrap

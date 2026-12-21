@@ -25,6 +25,11 @@ import java.util.UUID;
 public interface SshHostKeyManagement {
 
     /**
+     * 单次公钥探测允许的最长等待预算，适配器及配置必须遵守。
+     */
+    Duration MAX_PROBE_TIMEOUT = Duration.ofSeconds(30);
+
+    /**
      * 探测尚未受信任的主机，并签发短期确认标识。
      *
      * @param command 调用者会话、主机及最大等待时间
@@ -69,7 +74,7 @@ public interface SshHostKeyManagement {
             Objects.requireNonNull(hostId, "Host id must not be null");
             Objects.requireNonNull(timeout, "Probe timeout must not be null");
 
-            if (timeout.isZero() || timeout.isNegative() || timeout.compareTo(Duration.ofSeconds(30)) > 0) {
+            if (timeout.isZero() || timeout.isNegative() || timeout.compareTo(MAX_PROBE_TIMEOUT) > 0) {
                 throw new IllegalArgumentException("Probe timeout must be positive and at most 30 seconds");
             }
         }

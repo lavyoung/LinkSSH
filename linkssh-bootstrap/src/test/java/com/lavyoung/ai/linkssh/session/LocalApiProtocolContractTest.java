@@ -44,7 +44,7 @@ class LocalApiProtocolContractTest {
         try (var session = LinkSshLocalApiSessionInput.read(
             new ByteArrayInputStream(startup), Duration.ofMinutes(5), clock)) {
             assertTrue(session.authenticate(token).isPresent());
-            var filter = new LinkSshLocalApiFilter(session, Set.of("http://localhost:1420"));
+            var filter = new LinkSshLocalApiFilter(session, Set.of("http://localhost:1420"), com.lavyoung.ai.linkssh.testsupport.HttpProblemTestSupport.httpProblems());
             String canonical = vector.get("authorization").asString();
             for (String authorization : new String[] {canonical, canonical.toUpperCase(Locale.ROOT)}) {
                 var response = new MockHttpServletResponse();

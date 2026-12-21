@@ -1,5 +1,7 @@
 package com.lavyoung.ai.linkssh.session;
 
+import com.lavyoung.ai.linkssh.interfaces.HttpProblems;
+import com.lavyoung.ai.linkssh.interfaces.LocalApiHttpProblems;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -35,6 +37,7 @@ public final class LinkSshLocalApiFilter extends OncePerRequestFilter {
      * 当前运行会话的令牌校验对象。
      */
     private final LinkSshLocalApiSession session;
+    private final HttpProblems httpProblems;
 
     /**
      * 部署配置允许的完整 Origin，使用精确匹配。
@@ -56,10 +59,12 @@ public final class LinkSshLocalApiFilter extends OncePerRequestFilter {
      *
      * @param session        当前本地会话
      * @param allowedOrigins 允许的完整 Origin 白名单
+     * @param httpProblems   统一问题响应门面，不参与认证或来源判定
      * @throws NullPointerException     当依赖或白名单元素为空时抛出
      * @throws IllegalArgumentException 当白名单为空或含无效值时抛出
      */
-    public LinkSshLocalApiFilter(LinkSshLocalApiSession session, Set<String> allowedOrigins) {
+    public LinkSshLocalApiFilter(LinkSshLocalApiSession session, Set<String> allowedOrigins, HttpProblems httpProblems) {
+        this.httpProblems = Objects.requireNonNull(httpProblems, "HTTP problems must not be null");
         this.session = Objects.requireNonNull(session, "Local API session must not be null");
         this.allowedOrigins = Set.copyOf(Objects.requireNonNull(allowedOrigins, "Allowed origins must not be null"));
 
@@ -70,8 +75,8 @@ public final class LinkSshLocalApiFilter extends OncePerRequestFilter {
         CorsConfiguration configuration = new CorsConfiguration();
         configuration.setAllowedOrigins(List.copyOf(this.allowedOrigins));
         configuration.setAllowedMethods(List.of("GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS"));
-        configuration.setAllowedHeaders(List.of(HttpHeaders.AUTHORIZATION, HttpHeaders.CONTENT_TYPE, HttpHeaders.ACCEPT));
-        configuration.setExposedHeaders(List.of(HttpHeaders.LOCATION));
+        configuration.setAllowedHeaders(List.of(HttpHeaders.AUTHORIZATION, HttpHeaders.CONTENT_TYPE, HttpHeaders.ACCEPT, HttpHeaders.ACCEPT_LANGUAGE));
+        configuration.setExposedHeaders(List.of(HttpHeaders.LOCATION, HttpHeaders.CONTENT_LANGUAGE));
         configuration.setAllowCredentials(false);
         configuration.setMaxAge(Duration.ofMinutes(5));
         this.corsConfiguration = configuration;
@@ -91,7 +96,7 @@ public final class LinkSshLocalApiFilter extends OncePerRequestFilter {
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
 
         if (!hasAllowedSource(request)) {
-            reject(response, 403, "LOCAL_API.REQUEST_REJECTED");
+            httpProblems.write(LocalApiHttpProblems.REQUEST_REJECTED, request, response);
             return;
         }
 
@@ -105,7 +110,7 @@ public final class LinkSshLocalApiFilter extends OncePerRequestFilter {
         Optional<UUID> authenticated = authenticate(request);
         if (authenticated.isEmpty()) {
             response.setHeader(HttpHeaders.WWW_AUTHENTICATE, AUTHENTICATION_SCHEME);
-            reject(response, 401, "LOCAL_API.UNAUTHORIZED");
+            httpProblems.write(LocalApiHttpProblems.UNAUTHORIZED, request, response);
             return;
         }
 

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {createServer} from "vite";
+import i18next from "i18next";
 
 // 仅使用模拟材料，断言不输出认证正文。
 const syntheticHeader = () => "Bearer " + "35".repeat(32);
@@ -63,6 +64,28 @@ test("每次请求取用本地认证并覆盖外来请求头，结束后释放 H
         assert.ok(captured.every(headers => !headers.has("Authorization")));
         assert.ok(originalHeaders.get("Authorization") === "synthetic-caller-value");
     });
+});
+
+test("请求统一发送当前界面语言并覆盖外来的语言头", async () => {
+    const language = i18next.language;
+    const resolvedLanguage = i18next.resolvedLanguage;
+    try {
+        await withNative({}, async api => {
+            const seen = [];
+            globalThis.fetch = async (_url, options) => {
+                seen.push(options.headers.get("Accept-Language"));
+                return Response.json([]);
+            };
+            i18next.language = i18next.resolvedLanguage = "en-US";
+            await api.requestJson("/api/hosts", {headers: {"Accept-Language": "fr-FR"}});
+            i18next.language = i18next.resolvedLanguage = "zh-CN";
+            await api.requestJson("/api/hosts");
+            assert.deepEqual(seen, ["en-US", "zh-CN"]);
+        });
+    } finally {
+        i18next.language = language;
+        i18next.resolvedLanguage = resolvedLanguage;
+    }
 });
 
 test("目标主机、端口、API 前缀或路径逃逸不符时不领取认证", async () => {

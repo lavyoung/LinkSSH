@@ -1,5 +1,6 @@
 package com.lavyoung.ai.linkssh.configuration;
 
+import com.lavyoung.ai.linkssh.interfaces.HttpProblems;
 import com.lavyoung.ai.linkssh.session.LinkSshLocalApiFilter;
 import com.lavyoung.ai.linkssh.session.LinkSshLocalApiSession;
 import jakarta.servlet.DispatcherType;
@@ -29,6 +30,7 @@ public class LinkSshLocalApiHttpConfiguration {
      * 为本地 HTTP 请求注册统一保护入口。
      *
      * @param session        已完成受控初始化的本地会话
+     * @param httpProblems   MVC 与过滤器共用的本地化问题响应门面
      * @param allowedOrigins 部署明确允许的 Origin 列表
      * @return 单次注册的本地 API 过滤器
      * @throws NullPointerException     当必需依赖为空时抛出
@@ -37,9 +39,10 @@ public class LinkSshLocalApiHttpConfiguration {
     @Bean
     FilterRegistrationBean<LinkSshLocalApiFilter> linkSshLocalApiFilterFilterRegistration(
         LinkSshLocalApiSession session,
+        HttpProblems httpProblems,
         @Value("${linkssh.local-api.allowed-origins}") List<String> allowedOrigins
     ) {
-        LinkSshLocalApiFilter filter = new LinkSshLocalApiFilter(session, Set.copyOf(allowedOrigins));
+        LinkSshLocalApiFilter filter = new LinkSshLocalApiFilter(session, Set.copyOf(allowedOrigins), httpProblems);
 
         FilterRegistrationBean<LinkSshLocalApiFilter> registration = new FilterRegistrationBean<>(filter);
         registration.setName("linkSshLocalApiFilter");
