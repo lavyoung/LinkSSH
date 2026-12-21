@@ -1,8 +1,8 @@
-import { create } from "zustand";
-import { ApiError } from "../../app/api/request";
-import { getHosts } from "./host.api";
-import type { HostResponse } from "./host.api";
-import type { HostItem } from "./host.types";
+import {create} from "zustand";
+import {ApiError} from "../../app/api/request";
+import type {HostResponse} from "./host.api";
+import {getHosts} from "./host.api";
+import type {HostItem} from "./host.types";
 
 /** 列表请求状态；失败时仅保存安全的 HTTP 状态。 */
 type HostLoadState =
@@ -17,7 +17,7 @@ interface HostSelectionState {
     selectHost: (hostId: string) => void;
 }
 
-/** 配置列表不代表 SSH 已连接，初始状态统一为未连接。 */
+/** 只映射可编辑配置；运行状态由 execution 的会话记录提供。 */
 function toHostItem(host: HostResponse): HostItem {
     const hostname =
         host.hostname.includes(":") && !host.hostname.startsWith("[")
@@ -29,7 +29,6 @@ function toHostItem(host: HostResponse): HostItem {
         name: host.displayName,
         address: `${hostname}:${host.port}`,
         username: host.username,
-        status: "offline",
     };
 }
 

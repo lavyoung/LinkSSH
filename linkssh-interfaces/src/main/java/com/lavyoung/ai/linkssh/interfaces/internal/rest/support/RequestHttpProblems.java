@@ -17,7 +17,12 @@ enum RequestHttpProblems implements HttpProblemDefinition {
     /**
      * 协议错误 REQUEST.BODY_INVALID。
      */
-    BODY_INVALID(HttpStatus.BAD_REQUEST, "REQUEST.BODY_INVALID");
+    BODY_INVALID(HttpStatus.BAD_REQUEST, "REQUEST.BODY_INVALID"),
+
+    /**
+     * 请求正文超过允许大小。
+     */
+    BODY_TOO_LARGE(HttpStatus.CONTENT_TOO_LARGE, "REQUEST.BODY_TOO_LARGE");
 
     private final HttpStatus status;
     private final String code;

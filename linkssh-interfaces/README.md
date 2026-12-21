@@ -68,7 +68,7 @@ Profile。采用公开门面替身验证协议，不连接平台密钥链或真�
 既有失败分类通过安全 ProblemDetail 映射为 409/422/504/502/503/500，携带
 failure 与 sessionId，不暴露底层异常。网络和认证预算由 SshTimeoutProperties 管理，默认各十秒；Controller 继续保持
 local-windows Profile。会话 MVC 测试已扩展至 29 个，全部通过，包括连接到查询、
-断开的协议链路、全部失败映射和无 Profile 时禁用。凭据正文入口与前端对接尚未
+断开的协议链路、全部失败映射和无 Profile 时禁用。密码正文 HTTP 入口现已接入，前端对接尚未
 完成，不提前创建 SSE 或 WebSocket，也不提前实现远程模式装配。
 
 适配器实现按实际需要放置在：
@@ -131,7 +131,7 @@ HTTP 回归使用真实本地认证过滤器和公开应用门面替身，不连
 探测技术失败通过 SshHostKeyProblemAdvice 映射为 504/502/500；转换前由
 DiagnosticRecorder 记录一次有界脱敏诊断，响应只含稳定 code、文案和 errorId。
 原始异常 message 不进入诊断，异常关系/栈/字符均有上限，中断恢复标记后传播。
-这只覆盖探测边界，不代表完成全项目日志体系。密码入口及真实登录流程尚未交付。
+这只覆盖探测边界，不代表完成全项目日志体系。密码 HTTP 入口见下文，前端真实登录链路尚未完成。
 
 SshTimeoutProperties 在本模块绑定 linkssh.ssh.timeouts，probe/connect/authentication/
 close 默认 10s/10s/10s/5s，可由部署配置覆盖，启动时拒绝空值、非正值和溢出。
@@ -141,6 +141,21 @@ probe 还受 Execution 公开的 30s 上限限制。默认值只在该记录声�
 组件、真实 MVC/过滤器及架构专项共 141 项通过，覆盖两种语言、资源完整性、
 并发隔离、安全兜底、配置绑定与非法配置。MVC 使用业务门面替身，不连接真实 SSH。
 最终全量构建与教程进度以 PROJECT_PLAN.md 为准。
+
+密码请求当前复用默认 Jackson 属性绑定；ConfigurePasswordRequestBodyAdvice 只负责
+64 KiB 正文上限、自有缓冲区及已交付请求的结束清理。超限返回统一 HTTP 413 和
+REQUEST.BODY_TOO_LARGE，两种语言资源已配齐。该组件 13 项实际回归通过，包含
+无长度头、伪造长度、边界大小、秘密不回显及 I/O 原因保留；密码路由协议验收见下文。
+框架 JSON 严格输入规则在 Bootstrap 配置，实施与验证进度见 PROJECT_PLAN.md。
+
+已实现 POST /api/hosts/{hostId}/credential/password，仅 local-windows 启用。
+CallerSession 与路径参数先于正文解析，复用 SshCredentialManagement.configurePassword
+保存及关联凭据；成功 204，无主机 404，目标变化或已有凭据 409。响应不含密码或
+凭据引用，当前操作不覆盖已有凭据、不授予信任或建立 SSH 会话。临时密码副本由
+Controller finally 清零，请求对象提前关闭并保留统一请求结束兜底。JSON null
+交由 Spring 必填正文检查返回 400，读取/存储/关联技术异常保留原原因传播。
+实际密码 HTTP 24 项验证通过，覆盖 Boot JSON 配置、本地认证过滤器、双语拒绝、
+正文限制、数组清理及异常传播；应用门面使用替身，真实服务器与 UI 联合验收仍待后续。
 
 Controller 保留用例特有的结果到 HTTP 状态映射及 DTO 转换。身份解析不能替代
 认证和主机授权；过滤器拒绝不经过 MVC Advice，不能遗漏其契约测试。bootstrap

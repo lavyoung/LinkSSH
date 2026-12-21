@@ -1,17 +1,53 @@
 linkssh:
   storage:
+    # 业务数据目录：
+    # 优先使用 LINKSSH_DATA_DIRECTORY 环境变量；
+    # 未设置时，使用当前用户目录下的 .linkssh/data。
     directory: ${LINKSSH_DATA_DIRECTORY:${user.home}/.linkssh/data}
 
 spring:
   application:
+    # Spring 应用名称，用于标识当前服务。
     name: linkssh
+
+  jackson:
+    read:
+      # 拒绝同一个 JSON 对象中出现重复字段。
+      # 例如 {"port":22,"port":2222}，避免覆盖规则产生歧义。
+      strict-duplicate-detection: true
+    deserialization:
+      # 拒绝请求 DTO 没有声明的字段。
+      # 例如把 username 拼成 usernmae，直接报错，避免静默忽略。
+      fail-on-unknown-properties: true
+      # 一个请求正文只能包含一个完整 JSON 值。
+      # 拒绝 {"port":22} {"port":2222}；末尾空格、换行仍允许。
+      fail-on-trailing-tokens: true
+      # 整数字段不接受浮点数，避免自动截断。
+      # 例如 port 为整数时，拒绝 22.9，而不是将其转换成 22。
+      accept-float-as-int: false
+
+    mapper:
+      # 关闭数字、布尔值等类型的宽松转换。
+      # 例如整数端口应提交 {"port":22}，而不是 {"port":"22"}。
+      allow-coercion-of-scalars: false
+
   flyway:
+    # 从 classpath 下的 db/migration 目录加载数据库迁移脚本。
     locations: classpath:db/migration
+
+    # 执行迁移前校验历史迁移记录，包括脚本版本和校验和。
+    # 防止已经执行过的脚本被修改后，数据库状态悄悄产生偏差。
     validate-on-migrate: true
+
   sql:
     init:
+      # 关闭 Spring 对 schema.sql、data.sql 的自动执行。
+      # 数据库结构统一交给 Flyway 管理，避免两套初始化机制冲突。
       mode: never
 
 server:
+  # 默认 HTTP 监听端口，可由启动参数或部署配置覆盖。
   port: 8081
+
+  # 启用优雅停机，让正在处理的 HTTP 请求有机会完成。
   shutdown: graceful

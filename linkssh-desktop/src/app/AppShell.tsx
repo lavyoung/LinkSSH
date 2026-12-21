@@ -104,11 +104,7 @@ export function AppShell() {
     return (
         <div className="flex h-screen min-h-[640px] flex-col overflow-hidden bg-muted/50">
             <Header
-                currentConnection={
-                    selectedHost?.status === "online"
-                        ? selectedHost.name
-                        : undefined
-                }
+                connectionHost={selectedHost}
                 sidebarVisible={sidebarVisible}
                 terminalVisible={terminalVisible}
                 assistantVisible={assistantVisible}

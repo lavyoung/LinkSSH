@@ -63,7 +63,7 @@ test("主机列表请求、选择与失败恢复", async (t) => {
             await store.getState().loadHosts();
             assert.equal(store.getState().selectedHostId, "a");
             assert.equal(store.getState().hosts[1].address, "[2001:db8::1]:22");
-            assert.ok(store.getState().hosts.every((item) => item.status === "offline"));
+            assert.ok(store.getState().hosts.every((item) => !("sessionId" in item)));
             assert.equal("credentialReference" in store.getState().hosts[0], false);
 
             store.getState().selectHost("b");
@@ -104,6 +104,20 @@ test("主机列表请求、选择与失败恢复", async (t) => {
             await store.getState().loadHosts();
             assert.equal(store.getState().loadState.status, "ready");
             assert.equal(store.getState().selectedHostId, "b");
+        });
+        await t.test("刷新配置不覆盖或清理 Execution 已知运行会话", async () => {
+            const {useSshSessionStore: sessions} = await server.ssrLoadModule(
+                "/src/features/execution/ssh-session.store.ts",
+            );
+            reset();
+            sessions.getState().registerSession("a", {sessionId: "session-a", status: "CONNECTED"});
+            const snapshot = sessions.getState().sessionsByHost;
+            respond([host("a")]);
+            await store.getState().loadHosts();
+            respond([]);
+            await store.getState().loadHosts();
+            assert.equal(sessions.getState().sessionsByHost, snapshot);
+            assert.equal(sessions.getState().sessionsByHost.a.session.sessionId, "session-a");
         });
     } finally {
         globalThis.fetch = originalFetch;

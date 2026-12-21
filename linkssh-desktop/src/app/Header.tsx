@@ -1,17 +1,8 @@
-import {
-    Languages,
-    PanelLeft,
-    PanelRight,
-    Palette,
-    Plus,
-    SquareTerminal,
-} from "lucide-react";
-import { useTranslation } from "react-i18next";
-import type { AppLanguage } from "./i18n/i18n";
-import {
-    type AppTheme,
-    useThemeStore,
-} from "./theme.store";
+import {Languages, Palette, PanelLeft, PanelRight, Plus, SquareTerminal,} from "lucide-react";
+import {useTranslation} from "react-i18next";
+import type {AppLanguage} from "./i18n/i18n";
+import {type AppTheme, useThemeStore,} from "./theme.store";
+import {SshConnectionStatus} from "../features/execution/SshConnectionStatus.tsx";
 
 const THEME_VALUES: readonly AppTheme[] = [
     "light",
@@ -21,7 +12,11 @@ const THEME_VALUES: readonly AppTheme[] = [
 ];
 
 interface HeaderProps {
-    currentConnection?: string;
+    /** 当前选择的主机配置身份，不代表已建立运行会话。 */
+    connectionHost?: {
+        readonly id: string;
+        readonly name: string;
+    };
     sidebarVisible: boolean;
     terminalVisible: boolean;
     assistantVisible: boolean;
@@ -40,7 +35,7 @@ function panelToggleClass(active: boolean) {
 }
 
 export function Header({
-                           currentConnection,
+                           connectionHost,
                            sidebarVisible,
                            terminalVisible,
                            assistantVisible,
@@ -48,14 +43,15 @@ export function Header({
                            onToggleTerminal,
                            onToggleAssistant,
                        }: HeaderProps) {
-    const { t, i18n } = useTranslation();
+    const {t, i18n} = useTranslation();
     const theme = useThemeStore((state) => state.theme);
     const setTheme = useThemeStore((state) => state.setTheme);
 
     const language = (i18n.resolvedLanguage ?? "zh-CN") as AppLanguage;
 
     return (
-        <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border bg-background px-2 text-foreground">
+        <header
+            className="flex h-12 shrink-0 items-center gap-2 border-b border-border bg-background px-2 text-foreground">
             <button
                 type="button"
                 aria-label={t("header.toggleSidebar")}
@@ -64,23 +60,26 @@ export function Header({
                 onClick={onToggleSidebar}
                 className={panelToggleClass(sidebarVisible)}
             >
-                <PanelLeft className="size-4" aria-hidden="true" />
+                <PanelLeft className="size-4" aria-hidden="true"/>
             </button>
 
             <div className="flex min-w-0 items-center gap-2 px-1">
-                <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground">
-                    <SquareTerminal className="size-4" aria-hidden="true" />
+                <span
+                    className="flex size-7 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground">
+                    <SquareTerminal className="size-4" aria-hidden="true"/>
                 </span>
 
                 <span className="text-sm font-bold">{t("app.name")}</span>
             </div>
 
-            <span className="hidden max-w-64 truncate border-l border-border pl-3 text-xs text-muted-foreground md:block">
-                {currentConnection
-                    ? t("header.currentConnection", {
-                        name: currentConnection,
-                    })
-                    : t("header.noConnection")}
+            <span
+                className="hidden max-w-64 truncate border-l border-border pl-3 text-xs text-muted-foreground md:block">
+                {connectionHost ? (
+                    <>
+                        <span className="mr-2">{connectionHost.name}</span>
+                        <SshConnectionStatus hostId={connectionHost.id}/>
+                    </>
+                ) : t("header.noConnection")}
             </span>
 
             <div className="ml-auto flex min-w-0 items-center gap-1">
@@ -91,7 +90,7 @@ export function Header({
                     title={t("header.addConnectionUnavailable")}
                     className="hidden h-8 items-center gap-2 rounded-md border border-input bg-background px-3 text-xs font-semibold text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 lg:flex"
                 >
-                    <Plus className="size-4" aria-hidden="true" />
+                    <Plus className="size-4" aria-hidden="true"/>
                     {t("header.addConnection")}
                 </button>
 
@@ -150,7 +149,7 @@ export function Header({
                     onClick={onToggleTerminal}
                     className={panelToggleClass(terminalVisible)}
                 >
-                    <SquareTerminal className="size-4" aria-hidden="true" />
+                    <SquareTerminal className="size-4" aria-hidden="true"/>
                 </button>
 
                 <button
@@ -161,7 +160,7 @@ export function Header({
                     onClick={onToggleAssistant}
                     className={panelToggleClass(assistantVisible)}
                 >
-                    <PanelRight className="size-4" aria-hidden="true" />
+                    <PanelRight className="size-4" aria-hidden="true"/>
                 </button>
             </div>
         </header>

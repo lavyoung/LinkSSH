@@ -9,6 +9,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.server.ContentTooLargeException;
 
 /**
  * 仅映射预期的请求格式错误，不回显 rejectedValue，不吞掉内部运行时异常。
@@ -35,5 +36,15 @@ public class RequestProblemAdvice {
     @ExceptionHandler({MethodArgumentNotValidException.class, MethodArgumentTypeMismatchException.class})
     public ResponseEntity<ProblemDetail> invalidRequest() {
         return httpProblems.response(RequestHttpProblems.INVALID);
+    }
+
+    /**
+     * 返回正文超限的统一问题响应。
+     *
+     * @return HTTP 413、稳定错误码和本地化文案
+     */
+    @ExceptionHandler(ContentTooLargeException.class)
+    public ResponseEntity<ProblemDetail> bodyTooLarge() {
+        return httpProblems.response(RequestHttpProblems.BODY_TOO_LARGE);
     }
 }

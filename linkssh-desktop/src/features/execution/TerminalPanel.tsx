@@ -1,10 +1,8 @@
-import { Copy, Maximize2, MoreHorizontal, SquareTerminal } from "lucide-react";
-import { useTranslation } from "react-i18next";
-import { useSelectedHost } from "../host/host.store";
-import {
-    TERMINAL_FONT_STACKS,
-    useTerminalPreferencesStore,
-} from "./terminal-preferences.store";
+import {Copy, Maximize2, MoreHorizontal, SquareTerminal} from "lucide-react";
+import {useTranslation} from "react-i18next";
+import {useSelectedHost} from "../host/host.store";
+import {SshConnectionStatus} from "./SshConnectionStatus";
+import {TERMINAL_FONT_STACKS, useTerminalPreferencesStore,} from "./terminal-preferences.store";
 
 export function TerminalPanel() {
     const { t } = useTranslation();
@@ -20,8 +18,6 @@ export function TerminalPanel() {
         );
     }
 
-    const connected = selectedHost.status === "online";
-
     return (
         <section
             aria-label={t("terminal.workspace")}
@@ -31,15 +27,7 @@ export function TerminalPanel() {
                 <div className="flex min-w-0 items-center gap-2">
                     <SquareTerminal className="size-4 shrink-0" aria-hidden="true" />
                     <span className="truncate text-sm font-semibold">{selectedHost.name}</span>
-                    <span
-                        role="img"
-                        aria-label={t(connected ? "terminal.connected" : "terminal.offline")}
-                        title={t(connected ? "terminal.connected" : "terminal.offline")}
-                        className={[
-                            "size-2 shrink-0 rounded-full",
-                            connected ? "bg-terminal-success" : "bg-terminal-muted/50",
-                        ].join(" ")}
-                    />
+                    <SshConnectionStatus hostId={selectedHost.id}/>
                 </div>
 
                 <div className="ml-auto flex items-center gap-1">
@@ -82,12 +70,10 @@ export function TerminalPanel() {
             >
                 <div className="text-center">
                     <p className="font-semibold">
-                        {connected
-                            ? t("terminal.connected")
-                            : t("terminal.offlineTitle", { name: selectedHost.name })}
+                        {t("sshSession.hostTitle", {name: selectedHost.name})}
                     </p>
                     <p className="mt-2 text-sm text-terminal-muted">
-                        {connected ? t("terminal.unavailable") : t("terminal.offlineDescription")}
+                        {t("sshSession.terminalPending")}
                     </p>
                 </div>
             </div>

@@ -139,15 +139,32 @@ class HostHttpCreateIntegrationTest {
         request.put("credentialReference", UUID.randomUUID().toString());
         request.put("expectedHostKeyFingerprint", FINGERPRINT);
         var response = post(json.writeValueAsString(request));
-        // 额外字段可被协议层拒绝或忽略，但绝不能改变安全状态。
-        if (response.statusCode() == 201) {
-            var id = new HostId(UUID.fromString(json.readTree(response.body()).get("hostId").asString()));
-            assertThat(hosts.findById(id).orElseThrow().credentialConfigured()).isFalse();
-            assertThat(hosts.findById(id).orElseThrow().hostKeyTrusted()).isFalse();
-        } else {
-            assertThat(response.statusCode()).isEqualTo(400);
-            assertThat(hosts.findAll()).isEmpty();
-        }
+        assertThat(response.statusCode()).isEqualTo(400);
+        assertThat(json.readTree(response.body()).get("code").asString()).isEqualTo("REQUEST.BODY_INVALID");
+        assertThat(hosts.findAll()).isEmpty();
+    }
+
+    @ParameterizedTest(name = "reject strict JSON {0}")
+    @MethodSource("invalidJsonContracts")
+    void shouldRejectInvalidJsonWithoutChangingExistingData(String description, String input) throws Exception {
+        HostId existingId = seedExistingHost();
+        var before = hosts.findById(existingId).orElseThrow();
+        var response = post(input);
+        assertThat(response.statusCode()).isEqualTo(400);
+        assertThat(json.readTree(response.body()).get("code").asString()).isEqualTo("REQUEST.BODY_INVALID");
+        assertThat(hosts.findAll()).hasSize(1);
+        assertThat(hosts.findById(existingId)).contains(before);
+    }
+
+    private static Stream<Arguments> invalidJsonContracts() {
+        String valid = "{\"displayName\":\"Strict fixture\",\"hostname\":\"example.test\",\"port\":22,\"username\":\"operator\"}";
+        return Stream.of(
+            Arguments.of("duplicate property", valid.replace("\"port\":22", "\"port\":22,\"port\":23")),
+            Arguments.of("unknown property", valid.substring(0, valid.length() - 1) + ",\"unexpected\":1}"),
+            Arguments.of("another root value", valid + "{}"),
+            Arguments.of("numeric string", valid.replace("\"port\":22", "\"port\":\"22\"")),
+            Arguments.of("floating point integer", valid.replace("\"port\":22", "\"port\":22.1"))
+        );
     }
 
     private static Stream<Arguments> invalidFields() {

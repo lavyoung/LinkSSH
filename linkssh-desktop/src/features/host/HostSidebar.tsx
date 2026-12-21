@@ -4,6 +4,10 @@ import {useTranslation} from "react-i18next";
 import {HostConfigurationDialog, type HostEditorTarget,} from "./HostConfigurationDialog";
 import {useHostSelectionStore} from "./host.store";
 import {useLocalApiSessionStore} from "../../app/api/local-api-session.store";
+import {HostKeyTrustAction} from "./HostKeyTrustAction.tsx";
+import {HostPasswordConfigurationDialog} from "./HostPasswordConfigurationDialog.tsx";
+import {SshConnectionStatus} from "../execution/SshConnectionStatus";
+import {SshSessionControls} from "../execution/SshSessionControls";
 
 /**
  * 展示真实主机列表并提供配置新增、编辑入口。
@@ -11,10 +15,11 @@ import {useLocalApiSessionStore} from "../../app/api/local-api-session.store";
  * @returns 主机侧栏
  */
 export function HostSidebar() {
-    const { t } = useTranslation();
+    const {t} = useTranslation();
     const rejected = useLocalApiSessionStore((state) => state.rejected);
     const [search, setSearch] = useState("");
     const [editor, setEditor] = useState<HostEditorTarget>();
+    const [passwordHostId, setPasswordHostId] = useState<string>();
 
     const hosts = useHostSelectionStore((state) => state.hosts);
     const selectedHostId = useHostSelectionStore(
@@ -30,6 +35,7 @@ export function HostSidebar() {
         }
     }, [loadHosts, rejected]);
 
+    const selectedHost = hosts.find((host) => host.id === selectedHostId);
     const loading = loadState.status === "loading";
     const keyword = search.trim().toLowerCase();
     const filteredHosts = hosts.filter((host) =>
@@ -73,6 +79,15 @@ export function HostSidebar() {
         void loadHosts().then(() => selectHost(hostId));
     }
 
+    /**
+     * 密码保存成功后关闭弹窗并刷新配置。
+     * 不重放保存，也不把主机标记为已连接。
+     */
+    function handlePasswordSaved(): void {
+        setPasswordHostId(undefined);
+        void loadHosts();
+    }
+
     return (
         <section
             aria-label={t("activity.hosts")}
@@ -80,7 +95,7 @@ export function HostSidebar() {
             className="flex h-full min-h-0 flex-col bg-sidebar text-sidebar-foreground"
         >
             <header className="flex h-12 shrink-0 items-center gap-2 border-b border-sidebar-border px-3">
-                <Server className="size-4 text-muted-foreground" aria-hidden="true" />
+                <Server className="size-4 text-muted-foreground" aria-hidden="true"/>
                 <h2 className="text-xs font-bold uppercase tracking-wider">
                     {t("activity.hosts")}
                 </h2>
@@ -103,24 +118,24 @@ export function HostSidebar() {
                     type="button"
                     disabled={loading || rejected || !selectedHostId}
                     onClick={() => {
-                        setEditor({ mode: "edit", hostId: selectedHostId });
+                        setEditor({mode: "edit", hostId: selectedHostId});
                     }}
                     aria-label={t("hostEditor.editSelected")}
                     title={t("hostEditor.editSelected")}
                     className="flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent disabled:opacity-50"
                 >
-                    <Pencil className="size-4" aria-hidden="true" />
+                    <Pencil className="size-4" aria-hidden="true"/>
                 </button>
 
                 <button
                     type="button"
                     disabled={loading || rejected}
-                    onClick={() => setEditor({ mode: "create" })}
+                    onClick={() => setEditor({mode: "create"})}
                     aria-label={t("sidebar.hosts.add")}
                     title={t("sidebar.hosts.add")}
                     className="flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent disabled:opacity-50"
                 >
-                    <CirclePlus className="size-4" aria-hidden="true" />
+                    <CirclePlus className="size-4" aria-hidden="true"/>
                 </button>
             </header>
 
@@ -174,10 +189,6 @@ export function HostSidebar() {
                 <div className="space-y-1">
                     {filteredHosts.map((host) => {
                         const selected = host.id === selectedHostId;
-                        const connected = host.status === "online";
-                        const statusLabel = t(
-                            connected ? "sidebar.hosts.online" : "sidebar.hosts.offline",
-                        );
 
                         return (
                             <button
@@ -192,7 +203,7 @@ export function HostSidebar() {
                                         : "font-semibold text-muted-foreground hover:bg-sidebar-accent/70",
                                 ].join(" ")}
                             >
-                                <Server className="size-5 shrink-0" aria-hidden="true" />
+                                <Server className="size-5 shrink-0" aria-hidden="true"/>
 
                                 <span className="min-w-0 flex-1">
                                     <span className="block truncate text-sm">
@@ -203,20 +214,39 @@ export function HostSidebar() {
                                     </span>
                                 </span>
 
-                                <span
-                                    role="img"
-                                    aria-label={statusLabel}
-                                    title={statusLabel}
-                                    className={[
-                                        "size-2 shrink-0 rounded-full",
-                                        connected ? "bg-emerald-500" : "bg-muted-foreground/40",
-                                    ].join(" ")}
-                                />
+                                <SshConnectionStatus hostId={host.id} compact/>
                             </button>
                         );
                     })}
                 </div>
             </div>
+
+            {selectedHost && !editor && !passwordHostId && (
+                <div className="shrink-0 space-y-2 border-t border-sidebar-border p-3">
+                    <SshSessionControls
+                        hostId={selectedHost.id}
+                        disabled={loading}
+                    />
+                    <button
+                        type="button"
+                        disabled={loading || rejected}
+                        onClick={() => setPasswordHostId(selectedHost.id)}
+                        className="w-full rounded-md border border-border px-3 py-2 text-sm hover:bg-accent disabled:opacity-50"
+                    >
+                        {t("credential.configure")}
+                    </button>
+
+                    <HostKeyTrustAction
+                        key={JSON.stringify([
+                            selectedHost.id,
+                            selectedHost.address,
+                            selectedHost.username,
+                        ])}
+                        hostId={selectedHost.id}
+                        onTrusted={() => void loadHosts()}
+                    />
+                </div>
+            )}
 
             <footer className="shrink-0 border-t border-sidebar-border p-3 text-xs text-muted-foreground">
                 {footerMessage}
@@ -228,6 +258,15 @@ export function HostSidebar() {
                     target={editor}
                     onSaved={handleSaved}
                     onClose={() => setEditor(undefined)}
+                />
+            )}
+
+            {passwordHostId && (
+                <HostPasswordConfigurationDialog
+                    key={passwordHostId}
+                    hostId={passwordHostId}
+                    onSaved={handlePasswordSaved}
+                    onClose={() => setPasswordHostId(undefined)}
                 />
             )}
         </section>

@@ -1,4 +1,4 @@
-import type { HostGroup, HostItem } from "./host.types";
+import type {HostGroup, HostItem} from "./host.types";
 
 export const DEFAULT_HOST_ID = "production-web-01";
 
@@ -12,14 +12,12 @@ export const hostGroups: HostGroup[] = [
                 name: "production-web-01",
                 address: "10.0.1.21",
                 username: "deploy",
-                status: "online",
             },
             {
                 id: "production-db-01",
                 name: "production-db-01",
                 address: "10.0.1.31",
                 username: "database",
-                status: "offline",
             },
         ],
     },
@@ -32,7 +30,6 @@ export const hostGroups: HostGroup[] = [
                 name: "staging-api-01",
                 address: "10.0.2.11",
                 username: "staging",
-                status: "online",
             },
         ],
     },

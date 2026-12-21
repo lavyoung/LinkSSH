@@ -77,7 +77,17 @@ public enum SshHttpProblems implements HttpProblemDefinition {
     /**
      * 未预期公钥探测故障。
      */
-    PROBE_FAILED(HttpStatus.INTERNAL_SERVER_ERROR, "EXECUTION.HOST_KEY_PROBE_FAILED");
+    PROBE_FAILED(HttpStatus.INTERNAL_SERVER_ERROR, "EXECUTION.HOST_KEY_PROBE_FAILED"),
+
+    /**
+     * 录入密码期间，主机目标配置已经变化。
+     */
+    CREDENTIAL_ENDPOINT_CHANGED(HttpStatus.CONFLICT, "EXECUTION.CREDENTIAL_ENDPOINT_CHANGED"),
+
+    /**
+     * 主机已经关联另一份凭据，当前操作不覆盖。
+     */
+    CREDENTIAL_ALREADY_CONFIGURED(HttpStatus.CONFLICT, "EXECUTION.CREDENTIAL_ALREADY_CONFIGURED");
 
     private final HttpStatus status;
     private final String code;
