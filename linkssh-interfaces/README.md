@@ -104,7 +104,9 @@ linkssh-interfaces
 缓存/认证策略。规划组件位于 internal.rest.support；HttpProblems 统一问题响应
 构造，CallerSession 与 MVC 参数解析器适配已认证身份，实际需要的异常处理器
 负责协议异常映射。HttpProblems 已接入会话及主机信任 Controller，组件、会话、
-确认 HTTP 与架构共 80 项验证通过；调用者解析等其他规划组件仍待教程实施。
+确认 HTTP 与架构共 81 项验证通过；CallerSession、本地专用 MVC 参数解析器、
+401 Advice 及 WebMvcConfigurer 注册已接通，Controller 已移除自身的 Principal
+解析。配置仅在 local-windows 启用，不假定远程认证主体名称也是 UUID。
 实际完成状态以 PROJECT_PLAN.md 第 11 节为准。
 
 首次确认现有路由为 POST /api/hosts/{hostId}/host-key/confirm，仅 local-windows

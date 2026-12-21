@@ -6,9 +6,9 @@
 ## 1. 文档状态
 
 - 状态：Active
-- 规划版本：2.10
+- 规划版本：2.11
 - 最后更新：2026-12-14
-- 当前阶段：原教程 1-6 未完成；任务 B 的公共问题响应及确认 HTTP 适配验收通过，下一步收拢调用者身份解析，再交付探测及凭据 HTTP 入口；1-7 和第二章尚未开始
+- 当前阶段：原教程 1-6 未完成；任务 B 的统一调用者解析已接通并通过实际 81 项验证，下一步手写公钥探测 HTTP 路由，再补探测技术故障映射及凭据入口；1-7 和第二章尚未开始
 - 技术基线：Java 21、Maven 3.9+、Spring Boot 4.1.x
 - Maven 坐标：`com.lavyoung.ai:linkssh`
 - 基础包名：`com.lavyoung.ai.linkssh`
@@ -602,7 +602,7 @@ internal.rest.support.CallerSession 已由用户建立，不可变记录只持�
 compile 通过。确认 HTTP 夹具追加禁止查询参数伪造调用者的场景，并精确扫描
 本轮规划的配置/Advice；现有代码四组合计 81 项通过，不视为解析器已经落地。
 
-当前完整手写块新增 LocalCallerSessionArgumentResolver、LocalApiAuthenticationAdvice、
+用户已完成 LocalCallerSessionArgumentResolver、LocalApiAuthenticationAdvice、
 LocalCallerSessionWebConfiguration，并完整替换 SshHostKeyController。解析器仅接受
 CallerSession 参数，只读 Principal，不绑定客户端 UUID；缺失或非法身份抛专用
 嵌套 SessionRequiredException，Advice 仅映射该类型到固定 401/挑战头，继续复用
@@ -611,8 +611,21 @@ EnableWebMvc，不假定远程用户名称也是 UUID。Controller 删除 Princi
 解析及认证分支，只消费 CallerSession 并保留业务结果映射。
 四份完整参考代码保存在忽略的 target/tutorial-caller-session-reference，Java 21
 编译通过；隔离 MVC 参考装配验证无身份带伪造参数、非法身份、合法身份三条路径
-通过。不写生产源码，不将参考装配作为真实过滤器/生产配置验收。生产四文件待
-用户手写，完成后运行实际 81 项及新增解析器验证，任务 B 仍未完成。
+通过。现已核验生产四文件，UUID 赋值误写 == 已由用户修正。Java 21 下运行
+SshHostKeyHttpTest、SshSessionHttpTest、HttpProblemsTest、ArchitectureTest 共 81 项
+通过，验证实际 MVC 注册、Advice、缺失/非法身份、查询参数伪造拒绝及真实过滤器
+到 Controller 的身份传递。尚未涉及真实 SSH 网络和端到端登录，任务 B 仍未完成。
+
+当前手写块完整替换 SshHostKeyController，新增 POST
+/api/hosts/{hostId}/host-key/probe，无请求体；使用 CallerSession 和保存的 HostId
+调用公开 probe 用例，服务端固定等待十秒。成功 200 返回现有 HostKeyChallengeResponse；
+未知主机 404，地址变化或已有信任 409，探测/待确认容量不足 503。确认和探测复用
+主机身份操作的固定错误文案及 HttpProblems，已有确认状态/错误码保持其语义。
+探测不认证 SSH、不自动授予信任；中断恢复标记后传播，技术异常保留原始链。
+本块只落地路由和正常/业务拒绝分支，超时、网络故障的安全问题响应及诊断关联
+在下一块补齐，完成前不宣称探测 HTTP 入口已验收或任务 B 完成。完整参考代码
+位于忽略的 target/tutorial-host-key-probe-reference，Java 21 编译通过，未修改生产
+Controller，未运行拟新增路由的 HTTP 验证；待用户手写后再补专项。
 
 用户指出 LinkSshLocalApiSessionInput 第 33 行协议常量重复的 TODO。只读核验
 确认 TOKEN_LENGTH=32 在 Java 初始化读取和会话校验重复，过滤器还硬编码
@@ -1598,6 +1611,7 @@ Hikari 的 Shutdown completed 日志。首次脚本因此误判失败；报告�
 
 | 日期 | 版本 | 变更 |
 |---|---|---|
+| 2026-12-14 | 2.11 | 统一调用者解析的实际 81 项验证通过，推进公钥探测路由正常及业务拒绝分支教程 |
 | 2026-12-14 | 2.10 | 两个 Controller 已接入公共响应，新增确认 HTTP 19 项及合并 80 项验证通过，推进调用者身份值类型教程 |
 | 2026-12-14 | 2.09 | 经授权统一 Java/Rust 本地 API 协议定义，增加共用样本契约验证，全量 Maven、40 项原生测试及双制品检查通过 |
 | 2026-12-14 | 2.08 | 接受 ADR-0011，将 REST 公共组件及维护风险管控纳入任务 B，明确工具、组合和抽象父类的复用边界及确认入口实际缺口 |
