@@ -3,13 +3,13 @@
 > 本文件是 LinkSSH 项目范围、架构和迭代计划的唯一事实来源。
 > 所有功能开发和架构调整必须符合本文件；发生方向变化时，应先修改规划或新增 ADR，再修改代码。
 
-> 当前执行授权：用户已批准 ADR-0012，授权助手完成枚举/I18n/响应门面、Controller/
-> Advice/过滤器迁移、SSH 超时配置及对应验证。本轮不实现密码录入或真实登录。
+> 上一轮 ADR-0012 公共支撑改造已按明确授权完成。后续恢复教程模式：业务代码由
+> 用户手写，助手核验并维护文档；上一轮执行授权不扩展到密码入口及真实登录。
 
 ## 1. 文档状态
 
 - 状态：Active
-- 规划版本：2.15
+- 规划版本：2.21
 - 最后更新：2026-12-14
 - 当前阶段：原教程 1-6 未完成；任务 B 已完成统一调用者、枚举/I18n/HTTP 门面、SSH 超时配置及探测故障映射；下一步为受控密码
   HTTP 入口，之后进入前端信任与连接闭环；1-7 和第二章尚未开始
@@ -725,6 +725,76 @@ SshTimeoutProperties 集中 probe/connect/authentication/close 的默认 10s/10s
 本轮 HTTP 测试使用业务门面替身，不连接真实服务器，不据此标记任务 B、1-6 或
 第一章完成。下一教程块仅推进受控密码入口，复用既有
 SshCredentialManagement；前端密码/信任交互、真实登录及终端仍按 B→C→D→E→F 推进。
+
+密码请求载体已由用户新增 rest.ssh.request.ConfigurePasswordRequest，包含用户录入时
+的公开 SshEndpoint 快照及短期 char[]，通过 AutoCloseable 表达清理责任，不使用
+自动生成秘密访问器/文本表示的 Lombok Data 或普通密码 record。构造器复制输入，
+调用方负责清理原数组及 copyPassword 返回的副本，close 幂等清理内部数组，关闭后
+拒绝再次复制；密码不做 trim。该类型不是自动绑定 DTO，后续接入受限 JSON 解析时
+统一处理解析/校验失败的清理，再接受保护 Controller 和协议测试。Java 21 下
+mvn -pl linkssh-interfaces -am compile 已通过；尚未开放 HTTP 路由。
+
+当前手写块为同包 ConfigurePasswordRequestReader：复用根 POM 继承的 Boot BOM
+管理的 Jackson Core，子模块显式声明实际依赖。只接受平铺的 hostname/port/username/
+password 四字段，正文最多 64 KiB，拒绝重复/未知/缺失字段、错误类型及额外 JSON 值。
+密码通过字符缓冲区复制，读取缓冲区和临时密码数组在 finally 清理；解析器采用独立
+受限配置及非复用缓冲池，不承诺第三方/JVM 副本清零。格式不符返回 Optional.empty，
+不记录可能包含请求片段的解析异常；输入流 IOException 原样传播。合法结果仍需由
+后续 HTTP 适配器负责关闭，身份校验及端点关联继续使用既有公开用例。
+参考代码位于忽略的 target/tutorial-password-reader，已用本项目 Jackson 3.1.7 与
+Java 21 编译并通过 15 个参考场景，包括非法输入、超限、Unicode、I/O 原因传播及
+自有字节缓冲区清零。生产 Reader 和 POM 依赖尚待用户手写，参考检查不代表实际
+HTTP 装配验证或任务 B 完成；下一块核验用户代码后接入专用转换器与受保护路由。
+
+用户已新增生产 Reader 及 Jackson Core 依赖。核验发现 read 的缓冲区误写为
+new byte[MAX_BODY_BYTES]，少了用于识别超限的一个字节，size > MAX_BODY_BYTES
+无法成立。已新增生产类的两项边界回归：恰好 64 KiB 的合法 JSON 通过，合法 JSON
+加空白达到 64 KiB + 1 字节的正文被错误接受，专项结果 2 项中 1 项失败。
+这是代码缺陷复现，不是环境阻塞。当前停留解析器修正，用户需将缓冲区改为
+new byte[MAX_BODY_BYTES + 1] 后重新验证；助手未修改生产代码，不推进 HTTP 转换器。
+
+上述缓冲区遗漏已由用户修正，真实生产 Reader 的两项边界测试全部通过，解除该
+小步阻塞。当前教程推进 ConfigurePasswordRequestHttpMessageConverter 与既有
+SshWebConfiguration 的注册：转换器只读 ConfigurePasswordRequest 的 application/json，
+复用 Reader，将预期无效输入交给现有 RequestProblemAdvice 返回 REQUEST.BODY_INVALID；
+I/O 失败仍保留原因传播。通过 Spring 7 的 ServerBuilder 配置入口把专用转换器放在
+通用 JSON 之前，保留默认转换器与现有 SshTimeoutProperties，不新增 EnableWebMvc。
+成功解析的请求仍由后续 HTTP 适配器负责关闭，当前不开放密码保存路由。
+
+完整手写参考位于忽略的 target/tutorial-password-converter；Java 21 编译与临时 MVC
+夹具验证通过，覆盖类型/媒体选择、禁止本转换器写响应、默认 JSON 保留、两种语言的
+统一错误、超限拒绝及 I/O 原因传播。夹具 Controller 不在生产目录，也未连接 SSH、
+凭据存储或数据库。生产转换器和配置替换待用户手写后再做实际装配回归，不把参考
+结果视为密码入口完成。下一块核验装配后再推进受保护 Controller 及请求生命周期。
+
+当前方案调整（覆盖上文手写 Reader/专用转换器的推进安排）：用户质疑逐字段解析的
+必要性后，收敛为标准 @RequestBody + 默认 Jackson 转换器。ConfigurePasswordRequest
+保留既有目标快照、密码副本及关闭语义，仅增加显式四属性 JsonCreator 工厂；工厂
+在成功或目标校验失败时清理已交付的临时密码数组。SshWebConfiguration 恢复只绑定
+超时，移除 Reader、专用转换器及其旧边界测试，Jackson 直接依赖调整为 annotations，
+版本继续由 Boot BOM 管理。生产替换由用户手写，助手本轮只维护文档及忽略目录参考。
+
+该调整不代表默认 Jackson 已提供正文上限、重复字段拒绝或所有秘密清理保证：
+请求大小/JSON 规则与请求完成清理需在框架边界统一落实，并验证绑定或校验失败、
+Controller 未执行等路径。Jackson 在工厂调用之前产生或丢弃的中间数组不能承诺
+应用可靠清零，不以此宣称端到端零副本。入口保护及 ADR-0009 红线保持，完成对应
+回归前不开放密码路由。标准绑定参考在 target/tutorial-password-standard 编译及检查
+通过，覆盖平铺字段、字符数组与空白保留、工厂交付数组清理和缺失字段拒绝；不将
+该参考检查视为真实 HTTP、安全边界或所有错误路径已验收。
+
+标准绑定替换已由用户完成：Reader、专用转换器及旧测试已移除，annotations 依赖和
+属性工厂已接入，SshWebConfiguration 恢复超时绑定。新增 ConfigurePasswordRequestTest
+8 项生产绑定/生命周期回归，合并 SSH HTTP、超时及 Modulith/ArchUnit 共 96 项通过。
+请求类说明注释仍须改为标准 Jackson 创建，不再保留旧 Reader 的描述。
+
+当前手写小步仅新增 rest.ssh.ConfigurePasswordRequestBodyAdvice：复用 Spring
+RequestBodyAdvice，在正文成功交付后注册请求作用域销毁回调；后续参数拒绝导致
+Controller 未执行或业务处理抛出异常时，仍关闭已交付的请求。无法注册回调时立即
+关闭并保留原失败传播。仅支持同步密码录入，不捕获该请求到异步任务；不承诺
+Jackson 尚未交付的中间副本清零。后续 Controller 可提前关闭，幂等回调作为兜底。
+参考文件在忽略的 target/tutorial-password-lifecycle，Java 21 编译及四条临时 MVC/
+注册失败路径通过；生产 Advice 留给用户手写后再核验实际装配。正文大小、JSON
+策略及受保护密码路由仍待交付，任务 B 未完成，不因本回调开放密码入口。
 
 用户指出 LinkSshLocalApiSessionInput 第 33 行协议常量重复的 TODO。只读核验
 确认 TOKEN_LENGTH=32 在 Java 初始化读取和会话校验重复，过滤器还硬编码
@@ -1710,6 +1780,12 @@ Hikari 的 Shutdown completed 日志。首次脚本因此误判失败；报告�
 
 | 日期       | 版本 | 变更                                                                                                               |
 |------------|------|--------------------------------------------------------------------------------------------------------------------|
+| 2026-12-14 | 2.21 | 标准绑定新增 8 项、合并 96 项回归通过，推进 RequestBodyAdvice 请求结束清理，四条参考生命周期路径通过               |
+| 2026-12-14 | 2.20 | 收敛为标准 RequestBody/Jackson 属性绑定，撤销整段手写 Reader 推进；大小及生命周期约束在框架边界落实                |
+| 2026-12-14 | 2.19 | 两项解析器边界回归通过，推进密码请求只读转换器及 Spring 7 MVC 注册，参考装配验证通过                               |
+| 2026-12-14 | 2.18 | 两项解析器边界测试复现缓冲区少一个字节导致超限误接受，停在当前手写修正，尚未接 HTTP 转换器                         |
+| 2026-12-14 | 2.17 | 核验密码请求载体编译通过，推进有界 Jackson 流式解析；15 个参考场景通过，生产解析器及路由待手写                     |
+| 2026-12-14 | 2.16 | 恢复教程模式，推进可清理的密码请求载体；受限解析及 HTTP 路由待后续手写核验                                         |
 | 2026-12-14 | 2.15 | 接受并实施 ADR-0012，统一枚举、I18n、HTTP 门面、SSH 超时及公钥探测诊断映射；任务 B 下一步为受控密码入口            |
 | 2026-12-14 | 2.14 | 新增九个探测 HTTP 场景，合并 97 项验证通过，推进主机身份问题目录及 Controller 统一响应教程                         |
 | 2026-12-14 | 2.13 | 经授权实现 HttpProblemSpec 和完整问题响应入口，组件及接口 88 项、全量 Maven 验证通过；错误目录与超时配置待后续教程 |

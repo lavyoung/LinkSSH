@@ -12,4 +12,5 @@ import org.springframework.context.annotation.Configuration;
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(SshTimeoutProperties.class)
 public class SshWebConfiguration {
+
 }
