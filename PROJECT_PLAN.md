@@ -6,9 +6,9 @@
 ## 1. 文档状态
 
 - 状态：Active
-- 规划版本：2.11
+- 规划版本：2.13
 - 最后更新：2026-12-14
-- 当前阶段：原教程 1-6 未完成；任务 B 的统一调用者解析已接通并通过实际 81 项验证，下一步手写公钥探测 HTTP 路由，再补探测技术故障映射及凭据入口；1-7 和第二章尚未开始
+- 当前阶段：原教程 1-6 未完成；任务 B 的统一调用者解析已验收，先收拢 SSH 超时策略与声明式问题响应，再完成探测路由、技术故障映射及凭据入口；1-7 和第二章尚未开始
 - 技术基线：Java 21、Maven 3.9+、Spring Boot 4.1.x
 - Maven 坐标：`com.lavyoung.ai:linkssh`
 - 基础包名：`com.lavyoung.ai.linkssh`
@@ -626,6 +626,28 @@ SshHostKeyHttpTest、SshSessionHttpTest、HttpProblemsTest、ArchitectureTest �
 在下一块补齐，完成前不宣称探测 HTTP 入口已验收或任务 B 完成。完整参考代码
 位于忽略的 target/tutorial-host-key-probe-reference，Java 21 编译通过，未修改生产
 Controller，未运行拟新增路由的 HTTP 验证；待用户手写后再补专项。
+
+当前用户提出固定 PROBE_TIMEOUT 及 confirmationFailure/hostKeyFailure 的维护
+风险，方案补充见 ADR-0011。按 SSH 操作集中强类型超时配置，部署值由 Bootstrap
+提供，定义及绑定位于 Interfaces 内部，避免反向依赖；各超时保留独立语义并在
+启动时校验公开用例限制。问题响应增加不可变 HttpProblemSpec、按功能集中定义
+及 HttpProblems.response(spec) 完整入口，消除 Controller 的重复模板包装，
+保留显式业务结果映射和安全扩展字段。当前是设计细化，尚未创建这些组件或修改
+现有超时。核验用户探测代码发现 probe 方法仍缺 PostMapping，且确认/探测分别
+保留两个失败包装，未将当前探测路由标记为实现或验收完成。本轮仅同步方案，
+业务实现继续按教程手写，不因设计讨论自动修改代码或扩大为全项目框架迁移。
+用户同意方案并明确授权助手执行本小步，现已新增 HttpProblemSpec 并调整 HttpProblems，
+将错误描述校验集中在 Spec（包内共用正文校验），原有正在使用的构造入口委托
+统一校验，新增 create(spec)/response(spec)。随后按功能集中 SshHttpProblems
+并一次替换本轮 Controller 包装，再接入强类型 SSH 超时配置；这些仍属于 B
+内部收拢。问题定义包含状态、code、title/detail，构造时验证非空、4xx/5xx、
+非空白文案及前端约定的错误码格式/长度。共享不可变定义，每次构造独立正文，
+校验只有一个实现位置。助手新增七个组件场景，HttpProblemsTest 共 23 项；
+合并确认 HTTP 20 项、会话 30 项及 ArchUnit 15 项，共 88 项通过。
+随后 Java 21 的 mvn clean verify 全 Reactor 成功，报告共 572 项，其中 3 项
+条件跳过，无失败或错误；Flatten POM 无未解析 revision，git diff --check 通过。
+未修改用户的 Controller，未实现 SshHttpProblems 目录、调用点迁移或超时配置，
+这些仍为后续教程步骤，不将新增统一入口等同于所有重复包装已经删除。
 
 用户指出 LinkSshLocalApiSessionInput 第 33 行协议常量重复的 TODO。只读核验
 确认 TOKEN_LENGTH=32 在 Java 初始化读取和会话校验重复，过滤器还硬编码
@@ -1611,6 +1633,8 @@ Hikari 的 Shutdown completed 日志。首次脚本因此误判失败；报告�
 
 | 日期 | 版本 | 变更 |
 |---|---|---|
+| 2026-12-14 | 2.13 | 经授权实现 HttpProblemSpec 和完整问题响应入口，组件及接口 88 项、全量 Maven 验证通过；错误目录与超时配置待后续教程 |
+| 2026-12-14 | 2.12 | 细化 SSH 操作超时集中配置与不可变 HTTP 问题定义，要求统一完整响应入口并消除 Controller 模板包装 |
 | 2026-12-14 | 2.11 | 统一调用者解析的实际 81 项验证通过，推进公钥探测路由正常及业务拒绝分支教程 |
 | 2026-12-14 | 2.10 | 两个 Controller 已接入公共响应，新增确认 HTTP 19 项及合并 80 项验证通过，推进调用者身份值类型教程 |
 | 2026-12-14 | 2.09 | 经授权统一 Java/Rust 本地 API 协议定义，增加共用样本契约验证，全量 Maven、40 项原生测试及双制品检查通过 |

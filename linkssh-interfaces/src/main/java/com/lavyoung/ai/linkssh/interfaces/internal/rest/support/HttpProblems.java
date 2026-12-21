@@ -3,7 +3,6 @@ package com.lavyoung.ai.linkssh.interfaces.internal.rest.support;
 import org.springframework.http.*;
 
 import java.util.Objects;
-import java.util.regex.Pattern;
 
 /**
  * 统一创建 REST 问题正文及对应的 HTTP 响应构造器。
@@ -17,11 +16,33 @@ import java.util.regex.Pattern;
  */
 public final class HttpProblems {
 
-    private static final int MAX_CODE_LENGTH = 128;
-
-    private static final Pattern CODE_PATTERN = Pattern.compile("[A-Z][A-Z0-9_]*(?:\\.[A-Z][A-Z0-9_]*)+");
-
     private HttpProblems() {
+    }
+
+    /**
+     * 根据问题定义直接创建完整响应。
+     *
+     * @param spec 不可变的问题定义
+     * @return 状态、正文及媒体类型一致的问题响应
+     * @throws NullPointerException 当定义为空时抛出
+     */
+    public static ResponseEntity<ProblemDetail> response(HttpProblemSpec spec) {
+        return responseBuilder(create(spec)).build();
+    }
+
+    /**
+     * 根据问题定义创建可补充安全扩展字段的独立正文。
+     *
+     * @param spec 不可变的问题定义
+     * @return 本次调用独立的问题正文
+     * @throws NullPointerException 当定义为空时抛出
+     */
+    public static ProblemDetail create(HttpProblemSpec spec) {
+        Objects.requireNonNull(spec, "Problem specification must not be null");
+
+        ProblemDetail problem = create(spec.status(), spec.title(), spec.detail());
+        problem.setProperty("code", spec.code());
+        return problem;
     }
 
     /**
@@ -35,16 +56,7 @@ public final class HttpProblems {
      * @throws IllegalArgumentException 当状态不是错误或文案为空白时抛出
      */
     public static ProblemDetail create(HttpStatus status, String title, String detail) {
-        Objects.requireNonNull(status, "Problem status must not be null");
-        Objects.requireNonNull(title, "Problem title must not be null");
-        Objects.requireNonNull(detail, "Problem detail must not be null");
-
-        if (!status.isError()) {
-            throw new IllegalArgumentException("Problem status must be 4xx or 5xx");
-        }
-        if (title.isBlank() || detail.isBlank()) {
-            throw new IllegalArgumentException("Problem title and detail must not be blank");
-        }
+        HttpProblemSpec.validateContent(status, title, detail);
 
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, detail);
         problem.setTitle(title);
@@ -64,14 +76,7 @@ public final class HttpProblems {
      */
     public static ProblemDetail create(
         HttpStatus status, String title, String detail, String code) {
-        Objects.requireNonNull(code, "Problem code must not be null");
-        if (code.length() > MAX_CODE_LENGTH || !CODE_PATTERN.matcher(code).matches()) {
-            throw new IllegalArgumentException("Problem code must use DOMAIN.CODE format and at most 128 characters");
-        }
-
-        ProblemDetail problem = create(status, title, detail);
-        problem.setProperty("code", code);
-        return problem;
+        return create(new HttpProblemSpec(status, code, title, detail));
     }
 
     /**

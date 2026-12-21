@@ -84,6 +84,28 @@ errorId 关联，再返回固定的安全错误，不能只返回统一文案而
 
 ## 实施顺序与完成标准
 
+补充：用户进一步指出 Controller 内固定超时及每个 Controller 自建 xxxFailure
+模板的维护风险，当前收拢需覆盖以下职责，而不止底层 ProblemDetail 构造：
+
+- SSH 的 probe/connect/authentication/close 默认等待策略集中为强类型配置，
+  按操作分别命名。配置定义及注册属于 Interfaces 内部，Bootstrap 提供配置值；
+  Controller 不反向依赖 Bootstrap 类型，也不把配置传入 Domain。配置启动时验证，
+  不能通过部署参数放宽公开用例的安全上限。读取超时、会话有效期和进程退出预算
+  等不同职责不因数值相同而合并成一个全局 TIMEOUT。
+- 增加不可变 HttpProblemSpec 描述 HTTP 状态、稳定 code、固定 title/detail。
+  按协议功能集中已实现的定义，例如 SshHttpProblems；不构造跨业务上下文的
+  全局业务错误枚举，不提前登记规划外错误。通用构造入口只依赖描述，不依赖
+  具体业务枚举；同一错误码的定义保持唯一并校验重复。
+- HttpProblems 增加 response(spec) 的完整响应入口和 create(spec) 的正文入口。
+  普通拒绝由 Controller 直接返回统一响应；有安全扩展字段时先创建独立正文，
+  填入明确字段再走现有响应构造器。删除本轮各 Controller 的重复 xxxFailure
+  包装；模板只共享不可变描述，每次创建新的 ProblemDetail。
+- 各用例的结果到错误定义映射保持显式，不能按枚举名字、反射或全局 AOP 推断。
+  保留真实异常链的规则不变；统一构造入口不替代诊断记录。
+
+补充方案当前待教程实施，不据此声称配置绑定或响应描述已进入代码；如增加
+Spring Boot 配置绑定依赖，需按根 POM 管理版本并声明实际依赖，再做装配验证。
+
 本地进程协议复用补充：按用户授权，在 Bootstrap session 包和 Tauri 的
 bundled-backend 模块内分别集中协议定义，派生令牌十六进制/授权头长度及帧长度。
 启动、就绪、关闭的标识及版本分别命名，不合并无关协议的版本或凭据 DEK 长度。

@@ -109,6 +109,12 @@ linkssh-interfaces
 解析。配置仅在 local-windows 启用，不假定远程认证主体名称也是 UUID。
 实际完成状态以 PROJECT_PLAN.md 第 11 节为准。
 
+已新增不可变 HttpProblemSpec，在创建定义时集中验证状态、code 和受控文案；
+HttpProblems.response(spec) 直接生成完整问题响应，create(spec) 供添加明确的
+安全扩展字段。每次调用生成独立正文，定义可复用，不共享可变 ProblemDetail。
+本轮组件及确认/会话/架构合计 88 项通过；按功能集中的错误目录、Controller
+重复包装移除及 SSH 超时配置仍待后续步骤。
+
 首次确认现有路由为 POST /api/hosts/{hostId}/host-key/confirm，仅 local-windows
 启用，请求只有 confirmationId；成功 204，主机不存在 404，失效确认、目标变化
 或公钥冲突 409。由认证 Principal 绑定会话，不接受客户端身份或任意可信指纹。

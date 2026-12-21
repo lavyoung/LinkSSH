@@ -17,6 +17,83 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class HttpProblemsTest {
 
+    @Test
+    void shouldReturnCompleteResponseFromDefinition() {
+        var spec = new HttpProblemSpec(HttpStatus.CONFLICT, "EXECUTION.CONFIGURATION_REQUIRED",
+            "Configuration required", "Complete the host configuration.");
+
+        ResponseEntity<ProblemDetail> response = HttpProblems.response(spec);
+
+        assertEquals(spec.status(), response.getStatusCode());
+        assertEquals(MediaType.APPLICATION_PROBLEM_JSON, response.getHeaders().getContentType());
+        ProblemDetail body = response.getBody();
+        assertNotNull(body);
+        assertEquals(spec.status().value(), body.getStatus());
+        assertEquals(spec.title(), body.getTitle());
+        assertEquals(spec.detail(), body.getDetail());
+        assertEquals(spec.code(), body.getProperties().get("code"));
+        assertNull(response.getHeaders().getFirst(HttpHeaders.CACHE_CONTROL));
+        assertNull(response.getHeaders().getFirst(HttpHeaders.WWW_AUTHENTICATE));
+    }
+
+    @Test
+    void shouldReuseDefinitionWithoutSharingMutableResponseState() {
+        var spec = new HttpProblemSpec(HttpStatus.CONFLICT, "EXECUTION.CONFIGURATION_REQUIRED",
+            "Configuration required", "Complete the host configuration.");
+        ProblemDetail extended = HttpProblems.create(spec);
+        extended.setProperty("credentialRequired", true);
+        extended.setTitle("Changed response title");
+        var first = HttpProblems.response(spec);
+        var second = HttpProblems.response(spec);
+
+        assertNotSame(extended, first.getBody());
+        assertNotSame(first.getBody(), second.getBody());
+        assertEquals("Configuration required", spec.title());
+        assertEquals(spec.title(), first.getBody().getTitle());
+        assertFalse(first.getBody().getProperties().containsKey("credentialRequired"));
+        first.getBody().setProperty("firstResponseOnly", true);
+        assertFalse(second.getBody().getProperties().containsKey("firstResponseOnly"));
+    }
+
+    @Test
+    void shouldSupportSafeExtensionsForDefinedProblem() {
+        var spec = new HttpProblemSpec(HttpStatus.CONFLICT, "EXECUTION.CONFIGURATION_REQUIRED",
+            "Configuration required", "Complete the host configuration.");
+        ProblemDetail problem = HttpProblems.create(spec);
+        problem.setProperty("credentialRequired", true);
+
+        ResponseEntity<ProblemDetail> response = HttpProblems.responseBuilder(problem)
+            .header(HttpHeaders.CACHE_CONTROL, "no-store").build();
+
+        assertEquals(spec.status(), response.getStatusCode());
+        assertEquals(spec.code(), response.getBody().getProperties().get("code"));
+        assertEquals(true, response.getBody().getProperties().get("credentialRequired"));
+        assertEquals("no-store", response.getHeaders().getFirst(HttpHeaders.CACHE_CONTROL));
+    }
+
+    @Test
+    void shouldRejectIncompleteDefinitionBeforeItCanBeUsedByAnEndpoint() {
+        assertThrows(NullPointerException.class, () -> new HttpProblemSpec(null, "HOST.NOT_FOUND", "Missing", "Host is missing."));
+        assertThrows(NullPointerException.class, () -> new HttpProblemSpec(HttpStatus.NOT_FOUND, null, "Missing", "Host is missing."));
+        assertThrows(NullPointerException.class, () -> new HttpProblemSpec(HttpStatus.NOT_FOUND, "HOST.NOT_FOUND", null, "Host is missing."));
+        assertThrows(NullPointerException.class, () -> new HttpProblemSpec(HttpStatus.NOT_FOUND, "HOST.NOT_FOUND", "Missing", null));
+        assertThrows(NullPointerException.class, () -> HttpProblems.create(null));
+        assertThrows(NullPointerException.class, () -> HttpProblems.response(null));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", " ", "\n"})
+    void shouldRejectBlankDefinitionTextAndParameterBasedTextConsistently(String text) {
+        assertThrows(IllegalArgumentException.class, () -> new HttpProblemSpec(
+            HttpStatus.NOT_FOUND, "HOST.NOT_FOUND", text, "Host is missing."));
+        assertThrows(IllegalArgumentException.class, () -> new HttpProblemSpec(
+            HttpStatus.NOT_FOUND, "HOST.NOT_FOUND", "Missing", text));
+        assertThrows(IllegalArgumentException.class, () -> HttpProblems.create(
+            HttpStatus.NOT_FOUND, text, "Host is missing."));
+        assertThrows(IllegalArgumentException.class, () -> HttpProblems.create(
+            HttpStatus.NOT_FOUND, "Missing", text));
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {400, 409, 422, 503})
     void shouldBindHttpStatusAndBodyWithoutLosingCode(int status) {
@@ -70,6 +147,8 @@ class HttpProblemsTest {
     @ParameterizedTest
     @ValueSource(ints = {200, 302})
     void shouldRejectNonErrorStatusesAtBothConstructionEntries(int status) {
+        assertThrows(IllegalArgumentException.class, () -> new HttpProblemSpec(
+            HttpStatus.valueOf(status), "HOST.NOT_FOUND", "Invalid status", "This is a programming error."));
         assertThrows(IllegalArgumentException.class, () -> HttpProblems.create(
             HttpStatus.valueOf(status), "Invalid status", "This is a programming error."));
         assertThrows(IllegalArgumentException.class, () ->
@@ -80,6 +159,8 @@ class HttpProblemsTest {
     @ValueSource(strings = {"", "EXECUTION", "execution.FAILURE", "EXECUTION.failure",
         "EXECUTION.FAILURE ", "EXECUTION.FAILURE\n", "EXECUTION..FAILURE"})
     void shouldRejectCodesThatTheClientCannotRecognize(String code) {
+        assertThrows(IllegalArgumentException.class, () -> new HttpProblemSpec(
+            HttpStatus.CONFLICT, code, "Operation rejected", "The operation could not be completed."));
         assertThrows(IllegalArgumentException.class, () -> HttpProblems.create(
             HttpStatus.CONFLICT, "Operation rejected", "The operation could not be completed.", code));
     }
@@ -93,6 +174,10 @@ class HttpProblemsTest {
 
         assertEquals(128, longestCode.length());
         assertEquals(longestCode, accepted.getProperties().get("code"));
+        assertEquals(longestCode, new HttpProblemSpec(HttpStatus.CONFLICT, longestCode,
+            "Operation rejected", "The operation could not be completed.").code());
+        assertThrows(IllegalArgumentException.class, () -> new HttpProblemSpec(
+            HttpStatus.CONFLICT, longestCode + "A", "Operation rejected", "The operation could not be completed."));
         assertThrows(IllegalArgumentException.class, () -> HttpProblems.create(
             HttpStatus.CONFLICT, "Operation rejected", "The operation could not be completed.", longestCode + "A"));
     }
