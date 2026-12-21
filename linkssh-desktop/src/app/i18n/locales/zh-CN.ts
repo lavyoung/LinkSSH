@@ -90,6 +90,18 @@ const zhCN = {
             "未能确认保存结果，请先关闭并刷新列表核对，再决定是否重试。",
         httpFailed: "保存失败（HTTP {{status}}），请核对配置或服务状态",
     },
+    hostDelete: {
+        action: "删除主机配置",
+        title: "确认删除主机配置",
+        description: "确认删除以下连接配置？重新连接需要重新建立配置。",
+        address: "连接地址",
+        retentionNotice: "本操作只删除主机配置，保留已保存凭据，不会关闭 SSH 会话。",
+        sessionBlocked: "当前客户端仍有已知会话、正在执行会话操作或连接结果待核对。请先处理会话，再删除配置。",
+        failed: "删除结果需要核对。请关闭并刷新列表后再操作，本弹窗不会重复提交。",
+        confirm: "确认删除",
+        deleting: "删除中…",
+        closeAndRefresh: "关闭并刷新列表",
+    },
     hostKey: {
         title: "确认服务器身份",
         description: "请通过服务器控制台或管理员等可信渠道核对指纹，确认后再保存信任。",

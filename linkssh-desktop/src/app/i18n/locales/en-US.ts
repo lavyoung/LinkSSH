@@ -96,6 +96,18 @@ const enUS = {
             "The save result could not be confirmed. Close and refresh the list before deciding whether to retry.",
         httpFailed: "Save failed (HTTP {{status}}). Check the configuration or service",
     },
+    hostDelete: {
+        action: "Delete host configuration",
+        title: "Confirm host configuration deletion",
+        description: "Delete the following connection configuration? A new configuration will be needed to reconnect.",
+        address: "Connection address",
+        retentionNotice: "Only the host configuration will be deleted. Saved credentials are retained and SSH sessions are not closed.",
+        sessionBlocked: "This client still tracks a session, has a session action in progress, or has an unknown connection outcome. Resolve the session first.",
+        failed: "The deletion outcome needs verification. Close and refresh the list before proceeding. This dialog will not submit again.",
+        confirm: "Confirm deletion",
+        deleting: "Deleting…",
+        closeAndRefresh: "Close and refresh list",
+    },
     hostKey: {
         title: "Verify server identity",
         description: "Verify the fingerprint through a trusted channel, such as the server console or its administrator, before saving trust.",

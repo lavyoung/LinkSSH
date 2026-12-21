@@ -8,6 +8,8 @@ import {HostKeyTrustAction} from "./HostKeyTrustAction.tsx";
 import {HostPasswordConfigurationDialog} from "./HostPasswordConfigurationDialog.tsx";
 import {SshConnectionStatus} from "../execution/SshConnectionStatus";
 import {SshSessionControls} from "../execution/SshSessionControls";
+import {HostDeletionDialog} from "./HostDeletionDialog.tsx";
+import {HostItem} from "./host.types.ts";
 
 /**
  * 展示真实主机列表并提供配置新增、编辑入口。
@@ -20,6 +22,7 @@ export function HostSidebar() {
     const [search, setSearch] = useState("");
     const [editor, setEditor] = useState<HostEditorTarget>();
     const [passwordHostId, setPasswordHostId] = useState<string>();
+    const [deletionHost, setDeletionHost] = useState<HostItem>();
 
     const hosts = useHostSelectionStore((state) => state.hosts);
     const selectedHostId = useHostSelectionStore(
@@ -221,7 +224,7 @@ export function HostSidebar() {
                 </div>
             </div>
 
-            {selectedHost && !editor && !passwordHostId && (
+            {selectedHost && !editor && !passwordHostId && !deletionHost && (
                 <div className="shrink-0 space-y-2 border-t border-sidebar-border p-3">
                     <SshSessionControls
                         hostId={selectedHost.id}
@@ -245,6 +248,14 @@ export function HostSidebar() {
                         hostId={selectedHost.id}
                         onTrusted={() => void loadHosts()}
                     />
+                    <button
+                        type="button"
+                        disabled={loading || rejected}
+                        onClick={() => setDeletionHost(selectedHost)}
+                        className="w-full rounded-md border border-destructive/40 px-3 py-2 text-sm text-destructive hover:bg-destructive/10 disabled:opacity-50"
+                    >
+                        {t("hostDelete.action")}
+                    </button>
                 </div>
             )}
 
@@ -258,6 +269,20 @@ export function HostSidebar() {
                     target={editor}
                     onSaved={handleSaved}
                     onClose={() => setEditor(undefined)}
+                />
+            )}
+
+            {deletionHost && (
+                <HostDeletionDialog
+                    key={deletionHost.id}
+                    host={deletionHost}
+                    onClose={(refreshRequired) => {
+                        setDeletionHost(undefined);
+
+                        if (refreshRequired) {
+                            void loadHosts();
+                        }
+                    }}
                 />
             )}
 
