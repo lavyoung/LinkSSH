@@ -1,14 +1,13 @@
 package com.lavyoung.ai.linkssh;
 
-import com.lavyoung.ai.linkssh.host.HostId;
-import com.lavyoung.ai.linkssh.host.HostManagement;
-import com.lavyoung.ai.linkssh.host.SshEndpoint;
+import com.lavyoung.ai.linkssh.host.*;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -98,6 +97,52 @@ class HostHttpUpdateDeleteIntegrationTest {
         assertThat(json.readTree(detail.body()).get("displayName").asString()).isEqualTo("更新服务器");
         assertThat(send("PUT", hostId.value().toString(), json.writeValueAsString(request)).statusCode()).isEqualTo(204);
         assertThat(hosts.findById(hostId)).contains(updated);
+    }
+
+    /**
+     * 验证真实 HTTP 更新与 SQLite 重新读取共同遵守信任的地址绑定规则。
+     */
+    @ParameterizedTest
+    @CsvSource({"hostname,changed.invalid,false", "port,2201,false",
+        "username,another-user,true", "displayName,Renamed Host,true"})
+    void shouldInvalidateOnlyAddressBoundTrustAndKeepCredentialReference(
+        String field, String value, boolean trustPreserved) throws Exception {
+        HostId hostId = createHost();
+        var original = hosts.findById(hostId).orElseThrow();
+        var reference = new CredentialReference(UUID.randomUUID());
+        assertThat(hosts.associateCredential(new HostManagement.AssociateCredentialCommand(
+            hostId, original.endpoint(), reference)))
+            .isEqualTo(HostManagement.CredentialAssociationResult.ASSOCIATED);
+        assertThat(hosts.confirmHostKey(new HostManagement.ConfirmHostKeyCommand(
+            hostId, original.endpoint(), "ssh-ed25519", new SshHostKeyFingerprint(FINGERPRINT))))
+            .isEqualTo(HostManagement.HostKeyConfirmationResult.CONFIRMED);
+
+        var request = new LinkedHashMap<String, Object>();
+        request.put("displayName", original.displayName());
+        request.put("hostname", original.endpoint().hostname());
+        request.put("port", original.endpoint().port());
+        request.put("username", original.endpoint().username());
+        request.put(field, field.equals("port") ? Integer.valueOf(value) : value);
+        assertThat(send("PUT", hostId.value().toString(), json.writeValueAsString(request)).statusCode())
+            .isEqualTo(204);
+
+        var detail = send("GET", hostId.value().toString(), null);
+        assertThat(detail.statusCode()).isEqualTo(200);
+        var body = json.readTree(detail.body());
+        assertThat(body.get("credentialConfigured").asBoolean()).isTrue();
+        assertThat(body.get("hostKeyTrusted").asBoolean()).isEqualTo(trustPreserved);
+        assertThat(body.has("credentialReference")).isFalse();
+        assertThat(body.has("fingerprint")).isFalse();
+        if (trustPreserved) {
+            var ready = (HostManagement.Ready) hosts.prepareConnection(hostId).orElseThrow();
+            assertThat(ready.target().credentialReference()).isEqualTo(reference);
+        } else {
+            assertThat(hosts.prepareConnection(hostId)).contains(new HostManagement.Pending(false, true));
+            assertThat(hosts.confirmHostKey(new HostManagement.ConfirmHostKeyCommand(
+                hostId, original.endpoint(), "ssh-ed25519", new SshHostKeyFingerprint(FINGERPRINT))))
+                .isEqualTo(HostManagement.HostKeyConfirmationResult.ENDPOINT_CHANGED);
+            assertThat(hosts.findById(hostId).orElseThrow().hostKeyTrusted()).isFalse();
+        }
     }
 
     @Test

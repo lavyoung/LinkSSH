@@ -109,6 +109,14 @@ test("SSH 会话按钮及跨视图状态装配", async (t) => {
                     },
                     state: "FAILED", enabled: [true, false, false], error: "configurationRequired"
                 },
+                ...[
+                    ["认证失败", "EXECUTION.AUTHENTICATION_FAILED", "authenticationFailed"],
+                    ["主机密钥不符", "EXECUTION.HOST_KEY_MISMATCH", "hostKeyMismatch"],
+                    ["凭据不可用", "EXECUTION.CREDENTIAL_UNAVAILABLE", "credentialUnavailable"],
+                ].map(([name, code, error]) => ({
+                    name, operation: {kind: "connect", pending: false, failure: {code, outcomeUnknown: false}},
+                    state: "FAILED", enabled: [true, false, false], error,
+                })),
                 {
                     name: "未知错误码安全兜底", operation: {
                         kind: "connect", pending: false,

@@ -173,6 +173,23 @@ test("SSH 操作编排与未知结果处理", async (t) => {
             assert.equal(operation().failure.outcomeUnknown, true);
         });
 
+        await t.test("认证失败、密钥不符和凭据不可用均不登记会话或自动重试", async () => {
+            for (const [status, code] of [[422, "EXECUTION.AUTHENTICATION_FAILED"],
+                [409, "EXECUTION.HOST_KEY_MISMATCH"], [409, "EXECUTION.CREDENTIAL_UNAVAILABLE"]]) {
+                reset();
+                let calls = 0;
+                globalThis.fetch = async () => {
+                    calls++;
+                    return problem(status, code);
+                };
+                await operations.getState().connect("host-a");
+                assert.equal(calls, 1);
+                assert.equal(current(), undefined);
+                assert.deepEqual(operation().failure, {code, outcomeUnknown: false});
+                assert.equal(JSON.stringify(operation()).includes("SYNTHETIC_DIAGNOSTIC_MARKER"), false);
+            }
+        });
+
         await t.test("本地会话失效时在网络前拒绝，不伪报未知服务端写入", async () => {
             reset();
             local.getState().reject();
