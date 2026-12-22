@@ -6,11 +6,7 @@ import com.lavyoung.ai.linkssh.execution.SshSessionId;
 import com.lavyoung.ai.linkssh.execution.SshSessionManagement.ConnectCommand;
 import com.lavyoung.ai.linkssh.execution.SshSessionStatus;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshSessionPort;
-import com.lavyoung.ai.linkssh.host.CredentialReference;
-import com.lavyoung.ai.linkssh.host.HostId;
-import com.lavyoung.ai.linkssh.host.HostManagement;
-import com.lavyoung.ai.linkssh.host.SshConnectionTarget;
-import com.lavyoung.ai.linkssh.host.SshHostKeyFingerprint;
+import com.lavyoung.ai.linkssh.host.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -19,22 +15,11 @@ import java.time.Duration;
 import java.util.Optional;
 import java.util.UUID;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.inOrder;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
-import static org.mockito.Mockito.verifyNoMoreInteractions;
-import static org.mockito.Mockito.when;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 /**
- * 验证 Lombok 构造器和主机配置到 SSH 会话端口的应用编排。
+ * 验证可信调用者的连接编排、关闭预算及状态清理。
  *
  * <p>只依赖 Host 公开契约与内部出站端口，不启动 Spring 或网络客户端。</p>
  *
@@ -43,9 +28,10 @@ import static org.mockito.Mockito.when;
  */
 class SshSessionApplicationServiceTest {
 
+    private final UUID caller = UUID.randomUUID();
     private final HostManagement hosts = mock(HostManagement.class);
     private final SshSessionPort sessions = mock(SshSessionPort.class);
-    private final SshSessionApplicationService service = new SshSessionApplicationService(hosts, sessions);
+    private final SshSessionApplicationService service = new SshSessionApplicationService(hosts, sessions, 2, Duration.ofSeconds(5));
     private final SshSessionId sessionId = SshSessionId.newId();
     private final HostId hostId = HostId.newId();
     private final Duration connectTimeout = Duration.ofSeconds(3);
@@ -57,9 +43,9 @@ class SshSessionApplicationServiceTest {
     );
 
     @Test
-    void shouldRejectNullDependenciesInGeneratedConstructor() {
-        assertThrows(NullPointerException.class, () -> new SshSessionApplicationService(null, sessions));
-        assertThrows(NullPointerException.class, () -> new SshSessionApplicationService(hosts, null));
+    void shouldRejectNullDependencies() {
+        assertThrows(NullPointerException.class, () -> new SshSessionApplicationService(null, sessions, 2, Duration.ofSeconds(5)));
+        assertThrows(NullPointerException.class, () -> new SshSessionApplicationService(hosts, null, 2, Duration.ofSeconds(5)));
         verifyNoInteractions(hosts, sessions);
     }
 
@@ -112,42 +98,49 @@ class SshSessionApplicationServiceTest {
     @Test
     void shouldRejectInvalidInputsBeforeAccessingDependencies() {
         assertThrows(NullPointerException.class, () -> service.connect(null));
-        assertThrows(NullPointerException.class, () -> service.disconnect(null, connectTimeout));
-        assertThrows(NullPointerException.class, () -> service.disconnect(sessionId, null));
-        assertThrows(IllegalArgumentException.class, () -> service.disconnect(sessionId, Duration.ZERO));
-        assertThrows(IllegalArgumentException.class, () -> service.disconnect(sessionId, Duration.ofSeconds(-1)));
-        assertThrows(NullPointerException.class, () -> service.findStatus(null));
+        assertThrows(NullPointerException.class, () -> service.disconnect(null, sessionId, connectTimeout));
+        assertThrows(NullPointerException.class, () -> service.disconnect(caller, null, connectTimeout));
+        assertThrows(NullPointerException.class, () -> service.disconnect(caller, sessionId, null));
+        assertThrows(IllegalArgumentException.class, () -> service.disconnect(caller, sessionId, Duration.ZERO));
+        assertThrows(IllegalArgumentException.class, () -> service.disconnect(caller, sessionId, Duration.ofSeconds(-1)));
+        assertThrows(NullPointerException.class, () -> service.findStatus(caller, null));
+        assertThrows(NullPointerException.class, () -> service.findStatus(null, sessionId));
         verifyNoInteractions(hosts, sessions);
     }
 
     @Test
-    void shouldDelegateRepeatedDisconnectWithoutLookingUpHost() {
-        service.disconnect(sessionId, connectTimeout);
-        service.disconnect(sessionId, connectTimeout);
-        verify(sessions, times(2)).disconnect(sessionId, connectTimeout);
+    void shouldDelegateOwnedDisconnectOnlyOnce() {
+        connectOwnedSession();
+        org.mockito.Mockito.clearInvocations(hosts, sessions);
+        service.disconnect(caller, sessionId, connectTimeout);
+        service.disconnect(caller, sessionId, connectTimeout);
+        verify(sessions).disconnect(sessionId, connectTimeout);
         verifyNoInteractions(hosts);
     }
 
     @Test
     void shouldPropagateDisconnectFailure() {
+        connectOwnedSession();
         var failure = new IllegalStateException("Simulated disconnect failure");
         doThrow(failure).when(sessions).disconnect(sessionId, connectTimeout);
         assertSame(failure, assertThrows(IllegalStateException.class,
-            () -> service.disconnect(sessionId, connectTimeout)));
+            () -> service.disconnect(caller, sessionId, connectTimeout)));
     }
 
     @ParameterizedTest
     @EnumSource(SshSessionStatus.class)
     void shouldReturnCurrentStatusWithoutLookingUpHost(SshSessionStatus status) {
+        connectOwnedSession();
+        org.mockito.Mockito.clearInvocations(hosts, sessions);
         when(sessions.findStatus(sessionId)).thenReturn(Optional.of(status));
-        assertEquals(Optional.of(status), service.findStatus(sessionId));
+        assertEquals(status == SshSessionStatus.DISCONNECTED || status == SshSessionStatus.FAILED
+            ? Optional.empty() : Optional.of(status), service.findStatus(caller, sessionId));
         verifyNoInteractions(hosts);
     }
 
     @Test
     void shouldReturnEmptyForUnregisteredSession() {
-        when(sessions.findStatus(sessionId)).thenReturn(Optional.empty());
-        assertFalse(service.findStatus(sessionId).isPresent());
+        assertFalse(service.findStatus(caller, sessionId).isPresent());
         verifyNoInteractions(hosts);
     }
 
@@ -166,8 +159,15 @@ class SshSessionApplicationServiceTest {
         }
     }
 
+    private void connectOwnedSession() {
+        when(hosts.prepareConnection(hostId)).thenReturn(Optional.of(new HostManagement.Ready(savedTarget)));
+        when(sessions.connect(sessionId, target(), connectTimeout, authenticationTimeout))
+            .thenReturn(new SshConnectionResult.Connected(sessionId));
+        service.connect(command());
+    }
+
     private ConnectCommand command() {
-        return new ConnectCommand(sessionId, hostId, connectTimeout, authenticationTimeout);
+        return new ConnectCommand(caller, sessionId, hostId, connectTimeout, authenticationTimeout);
     }
 
     private SshConnectionTarget target() {

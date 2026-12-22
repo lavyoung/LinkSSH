@@ -23,38 +23,32 @@
 
 ## 公开 API
 
-当前教程进入第 1-7 节，`SshTerminalId` 和 `SshTerminalSize` 已由用户写入，
-Execution 及其依赖模块编译通过。前者独立标识终端生命周期，后者以字符列/行表达打开和
-resize 共用的尺寸，范围 1..1000 属于产品输入约束。标识不作为授权证明，
-不暴露 MINA 类型。Shell/PTY、有界输入输出和入站传输仍待后续实现。
+连接生命周期已接入可信调用者归属。`SshSessionManagement` 的连接命令、查询
+和断开统一接收认证入口提供的 UUID；Controller 复用 `CallerSession`，不从业务
+正文取得身份，也不保留无身份兼容重载。内部 `SshSessionOwnership` 在连接前
+原子占位，连接中和已连接共同计额，底层资源清理成功后才释放归属。
 
-`SshTerminalManagement` 生命周期门面已由用户写入并通过模块编译，收拢打开、调整尺寸及关闭，
-以嵌套命令/结果表达公开契约，不增加 CRUD 接口。打开须先验证已认证父连接的
-调用者归属，再注册终端；旧连接注册表的可信身份绑定是后续实现前置条件，
-不能仅凭已连接状态或 UUID 开通终端，不表示已实现 Shell/PTY 或公开终端路由。
-当前手写块为 `SshTerminalData`：输入输出共用的原始字节载体，单块 1..16 KiB，
-复制有效区间，关闭清零且普通文本表示脱敏。源和复制出的目标由调用方清理。
-字节载体已由用户写入，四项所有权/边界/清理 JUnit 专项通过。下一手写块在现有
-门面增加 write 和嵌套 WriteResult，整块交给底层才返回 WRITTEN，未写入时才可
-返回不可访问或 INPUT_BUSY。部分提交结果不确定时关闭该终端且不自动重放；
-父 SSH 连接可以保留。write 契约已由用户写入并通过模块编译。
-当前手写块为 read、ReadResult、Output 和 ReadState。输出按字节位置顺序读取，
-消费完成后推进位置作为确认，尚未确认的输出不能返回即删除；缓存仍须有界。
-空闲、正常结束、不可访问、位置不可用和并发读取分别表达。返回块由调用方关闭，
-清理副本不等于确认消费。read 契约已写入并通过模块编译。
-当前手写内部 `SshTerminalPort`，open 返回受管理的 Channel 句柄，内部读写/
-resize/close 复用公开契约。应用层管理调用者、终端 ID 与句柄的关联，注册失败
-须关闭句柄；适配器负责打开失败回收及父连接关闭/替换协调。端口已由用户写入
-并通过模块编译。当前手写包内 `SshTerminalRegistry`，管理原子打开占位和活动
-句柄，容量包含打开中资源，以原对象身份防止迟到结果移除新资源。网络和通道
-关闭在注册表锁外执行，清理完成后才释放登记。注册表已写入，六项实际回归与
-数据块四项回归合计十项通过。当前手写包内 `SshSessionOwnership`，记录 SSH
-连接的可信调用者归属；连接中和已连接共同计额，资源回收后释放。该组件不
-代表连接存活，也尚未接入原连接门面/Controller。后续改齐身份传入和生命周期
-后才开放终端入口；应用编排、缓存、背压及真实通道尚未实现。
-归属组件已写入，六项实际回归与注册表/数据块合计十六项通过。下一块同步迁移
-公开连接命令、状态查询、断开、应用服务、Controller 和装配。身份由可信入口
-提供，不保留无身份旧签名；组件当前尚未接入旧连接链路。
+重复标识或容量不足返回 `Busy`，HTTP 映射 `EXECUTION.SESSION_BUSY`。归属不符
+不访问 SSH 资源端口；查询与不存在统一为空，断开为幂等无操作。显式断开使用
+本次 `closeTimeout`；失败补偿和自然断连清理使用部署配置中的关闭预算。
+单连接锁等待尚不计入底层关闭预算。自然断连在查询或显式关闭时清理，尚无
+后台清扫。异常及 suppressed 原样向上传播，不提前丢失诊断原因。
+
+本轮实际专项验证涵盖命令、连接编排、归属生命周期、真实回环连接装配、Boot
+时长转换和 HTTP 入口。HTTP 回归通过真实本地认证过滤器验证身份覆盖及
+no-store，缺失/无效身份返回 401，不进入用例。完整 Maven 验证通过，未修改
+生产实现来适配测试。
+
+交互终端已有 `SshTerminalId`、`SshTerminalSize`、可关闭并清零的
+`SshTerminalData`、内聚 `SshTerminalManagement`、内部 `SshTerminalPort`
+及包内 `SshTerminalRegistry`。终端标识独立于父 SSH 连接；尺寸表示字符列/行；
+数据块上限 16 KiB。输出按字节位置确认消费，关闭返回副本不代表确认。注册表
+包含打开中额度，原对象身份防止迟到结果移除新记录；网络关闭不占全局表锁。
+归属/终端注册/数据块原有十六项回归通过。
+
+当前下一块是终端应用编排：通过已接入归属的父连接查询验证访问，再预留终端
+额度、调用内部端口打开并接管句柄，注册失败时回收资源。Shell/PTY Adapter、
+有界输出缓存、背压和 xterm.js 传输尚未实现，不代表已有命令交互能力。
 
 新增 `SshCredentialManagement` 提供密码保存和受控删除：由后端生成引用，复用既有
 加密存储，不返回秘密正文、不关联主机。调用方清理原数组，应用用例关闭内部
@@ -73,18 +67,18 @@ com.lavyoung.ai.linkssh.execution
 
 - `SshSessionId`：一次独立 SSH 会话的稳定标识
 - `SshSessionStatus`：连接、断开和失败等会话生命周期状态
-- `SshConnectionResult`：互斥表达连接成功、失败或仍需配置的密封结果
+- `SshConnectionResult`：互斥表达连接成功、失败、仍需配置或占位拒绝的密封结果
 - `SshConnectionFailure`：隔离底层客户端异常的稳定失败分类
-- `SshSessionManagement`：连接、断开与状态查询公开应用门面，ConnectCommand 仅包含
-  主机及会话标识和正数超时，主机不存在返回空结果，不发起网络连接
+- `SshSessionManagement`：连接、断开与状态查询公开应用门面，ConnectCommand 包含
+  可信调用者 UUID、主机及连接标识和正数超时，主机不存在返回空结果，不发起网络连接
 
 `SshSessionApplicationService` 调用 HostManagement.prepareConnection；Ready 才委托
 内部 SshSessionPort，Pending 返回 ConfigurationRequired 及缺失条件，不发起网络
 连接、不解析凭据、不注册会话。主机不存在仍返回空结果。服务不访问 Host internal，
 不从列表/详情 DTO 拼装连接目标，不以数据库事务包裹网络等待。
-服务的纯依赖构造器由 Lombok 生成，NonNull 保留必需依赖校验。30 个命令、应用及
-装配专项测试通过；公开门面已在真实回环 SSH 测试中完成认证，测试的 Host 查询与
-凭据解析器为替身，不代表持久化和平台密钥链到 SSH 的全链路已经验收。
+服务显式构造其私有归属表，校验依赖、容量和清理预算。真实回环测试覆盖
+认证及 Spring 容器关闭后的会话释放；普通 Spring 夹具显式提供 ISO Duration
+转换，Bootstrap 中另用真实 SpringApplication 验证 application.yml 的 5s 配置。
 
 SSH 客户端出站端口 `SshSessionPort` 位于内部应用层，只负责连接、断开和
 状态查询，不属于其他模块可以直接调用的公开 API。

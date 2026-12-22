@@ -50,13 +50,14 @@ class SshSessionHttpTest {
     private MockMvc mvc;
     private SshSessionManagement sessions;
     private HostManagement hosts;
+    private final UUID caller = UUID.randomUUID();
     private final SshSessionId sessionId = new SshSessionId(UUID.randomUUID());
     private final JsonMapper json = JsonMapper.builder().build();
 
     @BeforeEach
     void startMvc() {
         context = createContext(true);
-        mvc = MockMvcBuilders.webAppContextSetup(context).defaultRequest(post("/").header("Accept-Language", "en-US")).build();
+        mvc = MockMvcBuilders.webAppContextSetup(context).defaultRequest(post("/").principal(() -> caller.toString()).header("Accept-Language", "en-US")).build();
         sessions = context.getBean(SshSessionManagement.class);
         hosts = context.getBean(HostManagement.class);
     }
@@ -69,23 +70,23 @@ class SshSessionHttpTest {
     @ParameterizedTest
     @EnumSource(SshSessionStatus.class)
     void shouldReturnPublicSessionStateAsFlatJson(SshSessionStatus state) throws Exception {
-        when(sessions.findStatus(sessionId)).thenReturn(Optional.of(state));
+        when(sessions.findStatus(caller, sessionId)).thenReturn(Optional.of(state));
         var result = mvc.perform(get(path())).andExpect(status().isOk()).andReturn();
         var body = json.readTree(result.getResponse().getContentAsString());
         assertEquals(2, body.size());
         assertEquals(sessionId.value().toString(), body.get("sessionId").asString());
         assertEquals(state.name(), body.get("status").asString());
-        verify(sessions).findStatus(sessionId);
+        verify(sessions).findStatus(caller, sessionId);
         verifyNoInteractions(hosts);
     }
 
     @Test
     void shouldReturn404ForUnregisteredSession() throws Exception {
-        when(sessions.findStatus(sessionId)).thenReturn(Optional.empty());
+        when(sessions.findStatus(caller, sessionId)).thenReturn(Optional.empty());
         mvc.perform(get(path())).andExpect(status().isNotFound())
             .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value("EXECUTION.SESSION_NOT_FOUND"));
-        verify(sessions).findStatus(sessionId);
+        verify(sessions).findStatus(caller, sessionId);
         verifyNoInteractions(hosts);
     }
 
@@ -102,14 +103,14 @@ class SshSessionHttpTest {
     void shouldDelegateRepeatedDisconnectWithBoundedTimeoutAndReturn204() throws Exception {
         mvc.perform(delete(path())).andExpect(status().isNoContent()).andExpect(content().string(""));
         mvc.perform(delete(path())).andExpect(status().isNoContent()).andExpect(content().string(""));
-        verify(sessions, times(2)).disconnect(sessionId, Duration.ofSeconds(5));
+        verify(sessions, times(2)).disconnect(caller, sessionId, Duration.ofSeconds(5));
         verifyNoInteractions(hosts);
     }
 
     @Test
     void shouldNotConvertApplicationDisconnectFailureIntoSuccess() {
         var failure = new IllegalStateException("Simulated disconnect failure");
-        doThrow(failure).when(sessions).disconnect(sessionId, Duration.ofSeconds(5));
+        doThrow(failure).when(sessions).disconnect(caller, sessionId, Duration.ofSeconds(5));
         var propagated = assertThrows(ServletException.class, () -> mvc.perform(delete(path())));
         assertSame(failure, propagated.getCause());
         verifyNoInteractions(hosts);
@@ -148,6 +149,7 @@ class SshSessionHttpTest {
         var commands = ArgumentCaptor.forClass(SshSessionManagement.ConnectCommand.class);
         verify(sessions).connect(commands.capture());
         var command = commands.getValue();
+        assertEquals(caller, command.callerSessionId());
         assertEquals(hostId, command.hostId().value());
         assertEquals(Duration.ofSeconds(10), command.connectTimeout());
         assertEquals(Duration.ofSeconds(10), command.authenticationTimeout());
@@ -158,10 +160,10 @@ class SshSessionHttpTest {
         String location = result.getResponse().getHeader("Location");
         assertEquals("/api/ssh-sessions/" + command.sessionId().value(), location);
 
-        when(sessions.findStatus(command.sessionId())).thenReturn(Optional.of(SshSessionStatus.CONNECTED));
+        when(sessions.findStatus(caller, command.sessionId())).thenReturn(Optional.of(SshSessionStatus.CONNECTED));
         mvc.perform(get(location)).andExpect(status().isOk());
         mvc.perform(delete(location)).andExpect(status().isNoContent());
-        verify(sessions).disconnect(command.sessionId(), Duration.ofSeconds(5));
+        verify(sessions).disconnect(caller, command.sessionId(), Duration.ofSeconds(5));
         verifyNoInteractions(hosts);
     }
 
@@ -258,6 +260,102 @@ class SshSessionHttpTest {
         return "/api/ssh-sessions/" + sessionId.value();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"POST", "GET", "DELETE"})
+    void shouldRejectMissingOrMalformedIdentityBeforeApplication(String method) throws Exception {
+        var withoutDefaultIdentity = MockMvcBuilders.webAppContextSetup(context).build();
+        for (String identity : new String[]{null, "not-an-authenticated-uuid"}) {
+            var request = switch (method) {
+                case "POST" -> post("/api/ssh-sessions").contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"hostId\":\"" + UUID.randomUUID() + "\"}");
+                case "GET" -> get(path());
+                default -> delete(path());
+            };
+            if (identity != null) {
+                request.principal(() -> identity);
+            }
+            withoutDefaultIdentity.perform(request).andExpect(status().isUnauthorized())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                    .string("WWW-Authenticate", "Bearer"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
+                    .value("LOCAL_API.UNAUTHORIZED"));
+        }
+        verifyNoInteractions(sessions, hosts);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"en-US,SSH session cannot be created", "zh-CN,暂时无法创建 SSH 会话"})
+    void shouldReturnLocalizedBusyRejectionWithoutClaimingARegisteredSession(String language, String title)
+        throws Exception {
+        when(sessions.connect(any())).thenAnswer(invocation -> {
+            SshSessionManagement.ConnectCommand command = invocation.getArgument(0);
+            return Optional.of(new SshConnectionResult.Busy(command.sessionId()));
+        });
+        mvc.perform(post("/api/ssh-sessions").header("Accept-Language", language)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"hostId\":\"" + UUID.randomUUID() + "\"}"))
+            .andExpect(status().isServiceUnavailable())
+            .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
+                .value("EXECUTION.SESSION_BUSY"))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.title").value(title))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.sessionId").doesNotExist())
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header().doesNotExist("Location"));
+    }
+
+    @Test
+    void shouldUseFilterIdentityForConnectQueryAndDisconnectInsteadOfForgedPrincipal() throws Exception {
+        // Publicly known synthetic startup bytes; never a real application credential.
+        byte[] startup = java.util.HexFormat.of().parseHex("4c53415301" + "35".repeat(32));
+        try (var local = com.lavyoung.ai.linkssh.session.LinkSshLocalApiSessionInput.read(
+            new java.io.ByteArrayInputStream(startup), Duration.ofMinutes(5), java.time.Clock.systemUTC())) {
+            var filtered = MockMvcBuilders.webAppContextSetup(context)
+                .addFilters(new com.lavyoung.ai.linkssh.session.LinkSshLocalApiFilter(local,
+                    java.util.Set.of("http://localhost:1420"),
+                    context.getBean(com.lavyoung.ai.linkssh.interfaces.HttpProblems.class))).build();
+            when(sessions.connect(any())).thenAnswer(invocation -> {
+                SshSessionManagement.ConnectCommand command = invocation.getArgument(0);
+                return Optional.of(new SshConnectionResult.Connected(command.sessionId()));
+            });
+            UUID forged = UUID.randomUUID();
+            var response = filtered.perform(authenticated(post("/api/ssh-sessions"))
+                    .principal(() -> forged.toString()).param("callerSessionId", forged.toString())
+                    .contentType(MediaType.APPLICATION_JSON).content("{\"hostId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                    .string("Cache-Control", "no-store")).andReturn().getResponse();
+            var commands = ArgumentCaptor.forClass(SshSessionManagement.ConnectCommand.class);
+            verify(sessions).connect(commands.capture());
+            var command = commands.getValue();
+            assertNotEquals(forged, command.callerSessionId());
+            when(sessions.findStatus(command.callerSessionId(), command.sessionId()))
+                .thenReturn(Optional.of(SshSessionStatus.CONNECTED));
+            String location = response.getHeader("Location");
+            filtered.perform(authenticated(get(location)).principal(() -> forged.toString()))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                    .string("Cache-Control", "no-store"));
+            filtered.perform(authenticated(delete(location)).principal(() -> forged.toString()))
+                .andExpect(status().isNoContent())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                    .string("Cache-Control", "no-store"));
+            verify(sessions).findStatus(command.callerSessionId(), command.sessionId());
+            verify(sessions).disconnect(command.callerSessionId(), command.sessionId(), Duration.ofSeconds(5));
+        } finally {
+            java.util.Arrays.fill(startup, (byte) 0);
+        }
+    }
+
+    private static org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder authenticated(
+        org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder builder) {
+        return builder.header("Host", "127.0.0.1:8081")
+            .header("Authorization", "Bearer " + "35".repeat(32)).with(request -> {
+                request.setRemoteAddr("127.0.0.1");
+                request.setLocalAddr("127.0.0.1");
+                request.setLocalPort(8081);
+                return request;
+            });
+    }
+
     private AnnotationConfigWebApplicationContext createContext(boolean active) {
         var result = new AnnotationConfigWebApplicationContext();
         try {
@@ -268,6 +366,8 @@ class SshSessionHttpTest {
             result.register(HttpTestConfiguration.class,
                 com.lavyoung.ai.linkssh.interfaces.internal.rest.support.ProblemHttpConfiguration.class,
                 com.lavyoung.ai.linkssh.interfaces.internal.rest.support.RequestProblemAdvice.class,
+                com.lavyoung.ai.linkssh.interfaces.internal.rest.support.LocalCallerSessionWebConfiguration.class,
+                com.lavyoung.ai.linkssh.interfaces.internal.rest.support.LocalApiAuthenticationAdvice.class,
                 com.lavyoung.ai.linkssh.interfaces.internal.rest.ssh.SshWebConfiguration.class);
             result.refresh();
             return result;

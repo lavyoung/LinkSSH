@@ -2,9 +2,7 @@ package com.lavyoung.ai.linkssh.execution;
 
 import org.junit.jupiter.api.Test;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * 验证 {@link SshConnectionResult} 对成功和失败结果的互斥表达。
@@ -13,6 +11,13 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * @since 0.1.0
  */
 class SshConnectionResultTest {
+
+    @Test
+    void shouldRetainBusyRequestIdAndRejectMissingId() {
+        SshSessionId id = SshSessionId.newId();
+        assertSame(id, new SshConnectionResult.Busy(id).sessionId());
+        assertThrows(NullPointerException.class, () -> new SshConnectionResult.Busy(null));
+    }
 
     @Test
     void shouldRejectInvalidConfigurationRequiredResult() {

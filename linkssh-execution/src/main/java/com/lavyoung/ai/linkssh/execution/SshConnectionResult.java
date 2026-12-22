@@ -13,7 +13,7 @@ import java.util.Objects;
  * @since 0.1.0
  */
 public sealed interface SshConnectionResult permits SshConnectionResult.Connected,
-    SshConnectionResult.Failed, SshConnectionResult.ConfigurationRequired {
+    SshConnectionResult.Failed, SshConnectionResult.ConfigurationRequired, SshConnectionResult.Busy {
 
     /**
      * 返回本次连接对应的会话标识。
@@ -77,6 +77,23 @@ public sealed interface SshConnectionResult permits SshConnectionResult.Connecte
             if (!credentialRequired && !hostKeyTrustRequired) {
                 throw new IllegalArgumentException("Missing connection requirement expected");
             }
+        }
+    }
+
+    /**
+     * 表示未取得可用的连接占位，尚未发起本次网络连接。
+     *
+     * @param sessionId 被拒绝的请求标识，不代表新连接已经注册
+     */
+    record Busy(SshSessionId sessionId) implements SshConnectionResult {
+
+        /**
+         * 创建连接占位拒绝结果。
+         *
+         * @throws NullPointerException 当会话标识为空时抛出
+         */
+        public Busy {
+            Objects.requireNonNull(sessionId, "SSH session id must not be null");
         }
     }
 }

@@ -9,6 +9,7 @@ import com.lavyoung.ai.linkssh.interfaces.HttpProblems;
 import com.lavyoung.ai.linkssh.interfaces.internal.rest.host.HostHttpProblems;
 import com.lavyoung.ai.linkssh.interfaces.internal.rest.ssh.request.ConnectSessionRequest;
 import com.lavyoung.ai.linkssh.interfaces.internal.rest.ssh.response.SessionStatusResponse;
+import com.lavyoung.ai.linkssh.interfaces.internal.rest.support.CallerSession;
 import jakarta.validation.Valid;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -37,7 +38,6 @@ import java.util.UUID;
 public class SshSessionController {
 
 
-
     /**
      * 提供 SSH 会话管理的公开应用能力。
      */
@@ -51,15 +51,16 @@ public class SshSessionController {
     private final SshTimeoutProperties timeouts;
 
     /**
-     * 根据已保存的主机配置建立新会话。
+     * 为当前可信调用者建立 SSH 连接。
      *
-     * @param request 通过校验的连接请求
-     * @return 成功返回 201 和会话状态，主机不存在返回 404，
-     * 配置缺失或连接失败返回对应问题响应
+     * @param caller  从已认证 Principal 解析的调用者
+     * @param request 通过校验的主机连接请求
+     * @return 连接成功或对应的安全问题响应
      */
     @PostMapping
-    public ResponseEntity<?> connect(@Valid @RequestBody ConnectSessionRequest request) {
+    public ResponseEntity<?> connect(CallerSession caller, @Valid @RequestBody ConnectSessionRequest request) {
         SshSessionManagement.ConnectCommand command = new SshSessionManagement.ConnectCommand(
+            caller.sessionId(),
             SshSessionId.newId(),
             new HostId(request.hostId()),
             timeouts.connect(),
@@ -81,6 +82,8 @@ public class SshSessionController {
 
             case SshConnectionResult.Failed failed -> connectFailure(failed);
 
+            case SshConnectionResult.Busy ignored -> httpProblems.response(SshHttpProblems.SESSION_BUSY);
+
             case SshConnectionResult.ConfigurationRequired required -> {
                 ProblemDetail problem = httpProblems.create(SshHttpProblems.CONFIGURATION_REQUIRED);
                 problem.setProperty("credentialRequired", required.credentialRequired());
@@ -91,31 +94,30 @@ public class SshSessionController {
     }
 
     /**
-     * 查询当前进程中的 SSH 会话状态。
+     * 查询当前调用者拥有的 SSH 连接。
      *
-     * @param sessionId 请求路径中的会话 UUID
-     * @return 已注册会话返回 200 和状态，不存在时返回 404
+     * @param caller    当前可信调用者
+     * @param sessionId 请求路径中的连接标识
+     * @return 可访问时返回状态，否则统一返回 404
      */
     @GetMapping("/{sessionId}")
-    public ResponseEntity<?> findStatus(@PathVariable("sessionId") UUID sessionId) {
-        return sessionManagement.findStatus(new SshSessionId(sessionId))
+    public ResponseEntity<?> findStatus(CallerSession caller, @PathVariable("sessionId") UUID sessionId) {
+        return sessionManagement.findStatus(caller.sessionId(), new SshSessionId(sessionId))
             .map(status -> new SessionStatusResponse(sessionId, status.name()))
             .<ResponseEntity<?>>map(ResponseEntity::ok)
             .orElseGet(() -> httpProblems.response(SshHttpProblems.SESSION_NOT_FOUND));
     }
 
     /**
-     * 断开指定 SSH 会话。
+     * 断开当前调用者拥有的连接。
      *
-     * <p>会话不存在或已经断开时同样返回 204。
-     * 未完成资源释放的异常继续传播，不伪报断开成功。</p>
-     *
-     * @param sessionId 请求路径中的会话 UUID
-     * @return 断开用例完成后返回 204
+     * @param caller    当前可信调用者
+     * @param sessionId 请求路径中的连接标识
+     * @return 清理完成或无需操作时返回 204
      */
     @DeleteMapping("/{sessionId}")
-    public ResponseEntity<Void> disconnect(@PathVariable("sessionId") UUID sessionId) {
-        sessionManagement.disconnect(new SshSessionId(sessionId), timeouts.close());
+    public ResponseEntity<Void> disconnect(CallerSession caller, @PathVariable("sessionId") UUID sessionId) {
+        sessionManagement.disconnect(caller.sessionId(), new SshSessionId(sessionId), timeouts.close());
         return ResponseEntity.noContent().build();
     }
 

@@ -170,7 +170,7 @@ final class ApacheMinaSshSessionAdapter implements SshSessionPort, AutoCloseable
             return failed(slot, sessionId, SshConnectionFailure.UNEXPECTED_FAILURE, candidateSession, connectTimeout);
         }
 
-        if (resolvedCredential == null || resolvedCredential.isEmpty()) {
+        if (resolvedCredential.isEmpty()) {
             return failed(slot, sessionId, SshConnectionFailure.CREDENTIAL_UNAVAILABLE, candidateSession, connectTimeout);
         }
 

@@ -1,19 +1,11 @@
 package com.lavyoung.ai.linkssh.execution.internal.infrastructure.ssh;
 
-import com.lavyoung.ai.linkssh.execution.SshConnectionFailure;
-import com.lavyoung.ai.linkssh.execution.SshConnectionResult;
-import com.lavyoung.ai.linkssh.execution.SshSessionId;
-import com.lavyoung.ai.linkssh.execution.SshSessionManagement;
-import com.lavyoung.ai.linkssh.execution.SshSessionStatus;
+import com.lavyoung.ai.linkssh.execution.*;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.PasswordCredentialMaterial;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshCredentialMaterial;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshCredentialResolverPort;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshSessionPort;
-import com.lavyoung.ai.linkssh.host.CredentialReference;
-import com.lavyoung.ai.linkssh.host.HostId;
-import com.lavyoung.ai.linkssh.host.HostManagement;
-import com.lavyoung.ai.linkssh.host.SshConnectionTarget;
-import com.lavyoung.ai.linkssh.host.SshHostKeyFingerprint;
+import com.lavyoung.ai.linkssh.host.*;
 import org.apache.sshd.client.SshClient;
 import org.apache.sshd.common.config.keys.KeyUtils;
 import org.apache.sshd.common.digest.BuiltinDigests;
@@ -37,17 +29,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 /**
  * 验证 SSH 配置的 Profile、依赖和真实客户端及会话生命周期。
@@ -59,6 +42,8 @@ import static org.mockito.Mockito.when;
  * @since 0.1.0
  */
 class SshSessionConfigurationTest {
+
+    private final UUID caller = UUID.randomUUID();
 
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
 
@@ -75,7 +60,7 @@ class SshSessionConfigurationTest {
     @Test
     void shouldFailWhenActiveProfileHasNoCredentialResolver() {
         try (var context = new AnnotationConfigApplicationContext()) {
-            context.getEnvironment().setActiveProfiles("local-windows");
+            configureSessionProperties(context);
             context.registerBean(HostManagement.class, () -> mock(HostManagement.class));
             context.register(SshSessionConfiguration.class);
             var failure = assertThrows(UnsatisfiedDependencyException.class, context::refresh);
@@ -89,7 +74,7 @@ class SshSessionConfigurationTest {
         try (var factory = mockStatic(ApacheMinaSshClientFactory.class);
              var context = new AnnotationConfigApplicationContext()) {
             factory.when(ApacheMinaSshClientFactory::create).thenReturn(client);
-            context.getEnvironment().setActiveProfiles("local-windows");
+            configureSessionProperties(context);
             context.registerBean(SshCredentialResolverPort.class, () -> reference -> Optional.empty());
             context.register(SshSessionConfiguration.class);
 
@@ -109,7 +94,7 @@ class SshSessionConfigurationTest {
         try (var factory = mockStatic(ApacheMinaSshClientFactory.class)) {
             factory.when(ApacheMinaSshClientFactory::create).thenReturn(client);
             try (var context = new AnnotationConfigApplicationContext()) {
-                context.getEnvironment().setActiveProfiles("local-windows");
+                configureSessionProperties(context);
                 context.registerBean(HostManagement.class, () -> mock(HostManagement.class));
                 context.registerBean("testCredentialResolver", RecordingResolver.class, () -> resolver,
                     definition -> definition.setDestroyMethodName("close"));
@@ -182,7 +167,7 @@ class SshSessionConfigurationTest {
             SshSessionPort sessions;
             SshSessionManagement management;
             try (var context = new AnnotationConfigApplicationContext()) {
-                context.getEnvironment().setActiveProfiles("local-windows");
+                configureSessionProperties(context);
                 var hosts = mock(HostManagement.class);
                 when(hosts.prepareConnection(target.hostId())).thenReturn(Optional.of(new HostManagement.Ready(target)));
                 context.registerBean(HostManagement.class, () -> hosts);
@@ -194,9 +179,9 @@ class SshSessionConfigurationTest {
                 assertEquals(1, context.getBeansOfType(SshSessionManagement.class).size());
                 assertInstanceOf(SshConnectionResult.Connected.class,
                     management.connect(new SshSessionManagement.ConnectCommand(
-                        sessionId, target.hostId(), TIMEOUT, TIMEOUT
+                        caller, sessionId, target.hostId(), TIMEOUT, TIMEOUT
                     )).orElseThrow());
-                assertEquals(Optional.of(SshSessionStatus.CONNECTED), management.findStatus(sessionId));
+                assertEquals(Optional.of(SshSessionStatus.CONNECTED), management.findStatus(caller, sessionId));
                 assertNotNull(loaded.get());
                 assertThrows(IllegalStateException.class, () -> loaded.get().copyPassword());
             }
@@ -220,6 +205,19 @@ class SshSessionConfigurationTest {
                 assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
             }
         }
+    }
+
+    /**
+     * 普通 Spring 隔离容器显式提供 ISO Duration 转换，真实 5s 由 Bootstrap 测试验证。
+     */
+    private static void configureSessionProperties(AnnotationConfigApplicationContext context) {
+        context.getEnvironment().setActiveProfiles("local-windows");
+        var conversions = new org.springframework.core.convert.support.DefaultConversionService();
+        conversions.addConverter(String.class, Duration.class, Duration::parse);
+        context.getBeanFactory().setConversionService(conversions);
+        context.getEnvironment().getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource(
+            "session-test", java.util.Map.of("linkssh.ssh.max-sessions", "32",
+            "linkssh.ssh.timeouts.close", "PT5S")));
     }
 
     /** 记录依赖资源被销毁时，SSH 客户端是否已经停止。 */

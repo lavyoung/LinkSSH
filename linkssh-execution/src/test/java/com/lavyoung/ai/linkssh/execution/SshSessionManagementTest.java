@@ -6,6 +6,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -18,13 +19,16 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 class SshSessionManagementTest {
 
+    private final UUID caller = UUID.randomUUID();
+
     @Test
     void shouldRetainDistinctHostAndSessionIdentityAndTimeouts() {
         var sessionId = SshSessionId.newId();
         var hostId = HostId.newId();
         var command = new SshSessionManagement.ConnectCommand(
-            sessionId, hostId, Duration.ofSeconds(4), Duration.ofSeconds(7)
+                caller, sessionId, hostId, Duration.ofSeconds(4), Duration.ofSeconds(7)
         );
+        assertEquals(caller, command.callerSessionId());
         assertEquals(sessionId, command.sessionId());
         assertEquals(hostId, command.hostId());
         assertEquals(Duration.ofSeconds(4), command.connectTimeout());
@@ -37,13 +41,15 @@ class SshSessionManagementTest {
         var hostId = HostId.newId();
         var timeout = Duration.ofSeconds(5);
         assertThrows(NullPointerException.class,
-            () -> new SshSessionManagement.ConnectCommand(null, hostId, timeout, timeout));
+                () -> new SshSessionManagement.ConnectCommand(null, sessionId, hostId, timeout, timeout));
         assertThrows(NullPointerException.class,
-            () -> new SshSessionManagement.ConnectCommand(sessionId, null, timeout, timeout));
+                () -> new SshSessionManagement.ConnectCommand(caller, null, hostId, timeout, timeout));
         assertThrows(NullPointerException.class,
-            () -> new SshSessionManagement.ConnectCommand(sessionId, hostId, null, timeout));
+                () -> new SshSessionManagement.ConnectCommand(caller, sessionId, null, timeout, timeout));
         assertThrows(NullPointerException.class,
-            () -> new SshSessionManagement.ConnectCommand(sessionId, hostId, timeout, null));
+                () -> new SshSessionManagement.ConnectCommand(caller, sessionId, hostId, null, timeout));
+        assertThrows(NullPointerException.class,
+                () -> new SshSessionManagement.ConnectCommand(caller, sessionId, hostId, timeout, null));
     }
 
     @ParameterizedTest
@@ -54,8 +60,8 @@ class SshSessionManagementTest {
         var invalid = Duration.ofSeconds(seconds);
         var valid = Duration.ofSeconds(5);
         assertThrows(IllegalArgumentException.class,
-            () -> new SshSessionManagement.ConnectCommand(sessionId, hostId, invalid, valid));
+                () -> new SshSessionManagement.ConnectCommand(caller, sessionId, hostId, invalid, valid));
         assertThrows(IllegalArgumentException.class,
-            () -> new SshSessionManagement.ConnectCommand(sessionId, hostId, valid, invalid));
+                () -> new SshSessionManagement.ConnectCommand(caller, sessionId, hostId, valid, invalid));
     }
 }

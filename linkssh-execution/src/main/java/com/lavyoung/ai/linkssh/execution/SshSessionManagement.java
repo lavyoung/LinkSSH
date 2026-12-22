@@ -6,12 +6,13 @@ import com.lavyoung.ai.linkssh.host.HostId;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 
 /**
- * 提供 SSH 会话连接、断开和状态查询的公开应用门面。
+ * 提供绑定可信调用者的 SSH 会话生命周期管理。
  *
- * <p>连接时根据主机标识读取已保存的配置，凭据正文由内部端口解析。
- * 不向调用方暴露 SSH 客户端、会话或通道类型。</p>
+ * <p>调用者身份由认证入口提供，不从客户端业务字段读取。
+ * 不向调用方暴露底层 SSH 客户端或会话类型。</p>
  *
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
  * @since 0.1.0
@@ -19,44 +20,51 @@ import java.util.Optional;
 public interface SshSessionManagement {
 
     /**
-     * 根据已保存的主机配置建立 SSH 会话。
+     * 根据已保存的主机配置建立当前调用者的 SSH 会话。
      *
-     * @param command 会话标识、主机标识及连接超时
-     * @return 主机不存在时返回空；已尝试连接时返回成功或失败结果
-     * @throws NullPointerException 当命令为 {@code null} 时抛出
+     * @param command 可信调用者、连接标识、主机及超时
+     * @return 主机不存在时为空；其他情况返回连接、待配置或占位拒绝结果
+     * @throws NullPointerException 当命令为空时抛出
      */
     Optional<SshConnectionResult> connect(ConnectCommand command);
 
     /**
-     * 断开指定会话并释放资源。
+     * 关闭当前调用者拥有的连接。
      *
-     * <p>会话不存在或已断开时允许重复调用。</p>
+     * <p>连接不存在或属于其他调用者时不执行操作，不透露归属信息。
+     * 底层资源关闭失败时保留归属并传播异常。</p>
      *
-     * @param sessionId    需要断开的会话标识
-     * @param closeTimeout 等待连接关闭的最大时间
-     * @throws NullPointerException     当任一参数为 {@code null} 时抛出
-     * @throws IllegalArgumentException 当关闭超时为零或负数时抛出
+     * @param callerSessionId 认证入口提供的调用者会话标识
+     * @param sessionId       待关闭的 SSH 连接标识
+     * @param closeTimeout    底层关闭操作的等待预算，不包含单连接锁等待
+     * @throws NullPointerException     当任一参数为空时抛出
+     * @throws IllegalArgumentException 当关闭预算不是正数时抛出
      */
-    void disconnect(SshSessionId sessionId, Duration closeTimeout);
+    void disconnect(UUID callerSessionId, SshSessionId sessionId, Duration closeTimeout);
 
     /**
-     * 查询当前进程中已注册会话的状态。
+     * 查询当前调用者拥有的连接状态。
      *
-     * @param sessionId 需要查询的会话标识
-     * @return 当前状态；会话未注册或已清理时返回空
-     * @throws NullPointerException 当会话标识为 {@code null} 时抛出
+     * <p>不存在、归属不符或已完成终态清理时统一返回空。</p>
+     *
+     * @param callerSessionId 认证入口提供的调用者会话标识
+     * @param sessionId       待查询的 SSH 连接标识
+     * @return 当前连接状态；不可访问或已清理时为空
+     * @throws NullPointerException 当任一参数为空时抛出
      */
-    Optional<SshSessionStatus> findStatus(SshSessionId sessionId);
+    Optional<SshSessionStatus> findStatus(UUID callerSessionId, SshSessionId sessionId);
 
     /**
-     * 描述一次 SSH 连接请求。
+     * 描述一次绑定可信调用者的连接请求。
      *
-     * @param sessionId             本次连接使用的会话标识
+     * @param callerSessionId       认证入口提供的调用者身份
+     * @param sessionId             后端生成的本次连接标识
      * @param hostId                已保存的主机配置标识
-     * @param connectTimeout        建立网络连接的最大时间
-     * @param authenticationTimeout 完成身份认证的最大时间
+     * @param connectTimeout        建立网络连接的等待预算
+     * @param authenticationTimeout 完成认证的等待预算
      */
     record ConnectCommand(
+        UUID callerSessionId,
         SshSessionId sessionId,
         HostId hostId,
         Duration connectTimeout,
@@ -70,6 +78,7 @@ public interface SshSessionManagement {
          * @throws IllegalArgumentException 当任一超时为零或负数时抛出
          */
         public ConnectCommand {
+            Objects.requireNonNull(callerSessionId, "Caller session id must not be null");
             Objects.requireNonNull(sessionId, "SSH session id must not be null");
             Objects.requireNonNull(hostId, "Host id must not be null");
             Objects.requireNonNull(connectTimeout, "Connect timeout must not be null");

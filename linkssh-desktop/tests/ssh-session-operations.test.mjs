@@ -69,6 +69,27 @@ test("SSH 操作编排与未知结果处理", async (t) => {
             assert.equal(calls, 1);
         });
 
+        await t.test("容量拒绝属于确定失败，不登记会话或自动重试，允许用户稍后手动连接", async () => {
+            reset();
+            let calls = 0;
+            globalThis.fetch = async () => {
+                calls++;
+                return problem(503, "EXECUTION.SESSION_BUSY");
+            };
+            await operations.getState().connect("host-a");
+            assert.equal(calls, 1);
+            assert.equal(current(), undefined);
+            assert.equal(operation().failure.code, "EXECUTION.SESSION_BUSY");
+            assert.equal(operation().failure.outcomeUnknown, false);
+            globalThis.fetch = async () => {
+                calls++;
+                return Response.json({sessionId: "session-a", status: "CONNECTED"}, {status: 201});
+            };
+            await operations.getState().connect("host-a");
+            assert.equal(calls, 2);
+            assert.equal(current().session.sessionId, "session-a");
+        });
+
         await t.test("明确拒绝不自动重试，用户修正后可显式重新请求", async () => {
             reset();
             let calls = 0;

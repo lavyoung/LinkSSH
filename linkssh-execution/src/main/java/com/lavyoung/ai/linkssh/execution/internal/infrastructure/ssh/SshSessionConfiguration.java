@@ -5,9 +5,12 @@ import com.lavyoung.ai.linkssh.execution.internal.application.SshSessionApplicat
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshCredentialResolverPort;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshSessionPort;
 import com.lavyoung.ai.linkssh.host.HostManagement;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
+
+import java.time.Duration;
 
 /**
  * 装配由 Spring 管理生命周期的 SSH 会话适配器。
@@ -46,7 +49,9 @@ public class SshSessionConfiguration {
      * @throws NullPointerException 当任一依赖为 {@code null} 时抛出
      */
     @Bean
-    SshSessionManagement sshSessionManagement(HostManagement hostManagement, SshSessionPort sessionPort) {
-        return new SshSessionApplicationService(hostManagement, sessionPort);
+    SshSessionManagement sshSessionManagement(HostManagement hostManagement, SshSessionPort sessionPort,
+                                              @Value("${linkssh.ssh.max-sessions}") int capacity,
+                                              @Value("${linkssh.ssh.timeouts.close}") Duration cleanupTimeout) {
+        return new SshSessionApplicationService(hostManagement, sessionPort, capacity, cleanupTimeout);
     }
 }

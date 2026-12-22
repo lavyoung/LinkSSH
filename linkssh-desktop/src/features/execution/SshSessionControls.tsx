@@ -28,6 +28,8 @@ function failureMessageKey(code: string | undefined) {
             return "sshSession.errors.hostKeyMismatch" as const;
         case "EXECUTION.AUTHENTICATION_FAILED":
             return "sshSession.errors.authenticationFailed" as const;
+        case "EXECUTION.SESSION_BUSY":
+            return "sshSession.errors.sessionBusy" as const;
         case "HOST.NOT_FOUND":
             return "sshSession.errors.hostNotFound" as const;
         default:

@@ -204,6 +204,7 @@ const zhCN = {
         },
         errors: {
             configurationRequired: "请先配置登录凭据并确认服务器身份，然后手动连接。",
+            sessionBusy: "当前连接额度已满或会话标识已占用，请关闭不再使用的连接后重试。",
             credentialUnavailable: "登录凭据不可用，请检查系统密钥链或凭据存储。",
             hostKeyMismatch: "服务器身份与已保存的信任不符，已阻止登录。请通过可信渠道核对，勿直接覆盖信任。",
             authenticationFailed: "服务器拒绝认证，请核对登录用户名及凭据。",

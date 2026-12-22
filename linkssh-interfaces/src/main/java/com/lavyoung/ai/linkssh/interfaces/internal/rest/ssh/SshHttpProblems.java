@@ -63,6 +63,10 @@ public enum SshHttpProblems implements HttpProblemDefinition {
      */
     UNEXPECTED_FAILURE(HttpStatus.INTERNAL_SERVER_ERROR, "EXECUTION.UNEXPECTED_FAILURE"),
     /**
+     * 请求未创建连接：会话标识已占用或连接容量已满。
+     */
+    SESSION_BUSY(HttpStatus.SERVICE_UNAVAILABLE, "EXECUTION.SESSION_BUSY"),
+    /**
      * 运行会话不存在。
      */
     SESSION_NOT_FOUND(HttpStatus.NOT_FOUND, "EXECUTION.SESSION_NOT_FOUND"),

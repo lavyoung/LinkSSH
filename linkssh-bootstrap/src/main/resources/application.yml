@@ -4,6 +4,12 @@ linkssh:
     # 优先使用 LINKSSH_DATA_DIRECTORY 环境变量；
     # 未设置时，使用当前用户目录下的 .linkssh/data。
     directory: ${LINKSSH_DATA_DIRECTORY:${user.home}/.linkssh/data}
+  ssh:
+    # 正在连接和已连接共同占用额度，范围为 1 至 1024。
+    max-sessions: 32
+    timeouts:
+      # 显式断开、失败补偿及自然断连清理共用的底层关闭预算。
+      close: 5s
 
 spring:
   application:

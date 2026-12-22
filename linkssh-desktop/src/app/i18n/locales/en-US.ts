@@ -214,6 +214,7 @@ const enUS = {
         },
         errors: {
             configurationRequired: "Configure login credentials and verify the server identity, then connect manually.",
+            sessionBusy: "Connection capacity is full or the session identifier is in use. Close unused connections before retrying.",
             credentialUnavailable: "Login credentials are unavailable. Check the OS keychain or credential storage.",
             hostKeyMismatch: "The server identity differs from the saved trust. Login was blocked. Verify through a trusted channel; do not overwrite trust blindly.",
             authenticationFailed: "The server rejected authentication. Check the login username and credentials.",
