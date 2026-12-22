@@ -1,5 +1,6 @@
 package com.lavyoung.ai.linkssh.execution;
 
+import com.lavyoung.ai.linkssh.execution.internal.validation.DurationChecks;
 import com.lavyoung.ai.linkssh.host.HostId;
 import com.lavyoung.ai.linkssh.host.SshEndpoint;
 import com.lavyoung.ai.linkssh.host.SshHostKeyFingerprint;
@@ -72,10 +73,10 @@ public interface SshHostKeyManagement {
         public ProbeCommand {
             Objects.requireNonNull(callerSessionId, "Caller session id must not be null");
             Objects.requireNonNull(hostId, "Host id must not be null");
-            Objects.requireNonNull(timeout, "Probe timeout must not be null");
+            timeout = DurationChecks.requirePositive(timeout, "Probe timeout");
 
-            if (timeout.isZero() || timeout.isNegative() || timeout.compareTo(MAX_PROBE_TIMEOUT) > 0) {
-                throw new IllegalArgumentException("Probe timeout must be positive and at most 30 seconds");
+            if (timeout.compareTo(MAX_PROBE_TIMEOUT) > 0) {
+                throw new IllegalArgumentException("Probe timeout must not exceed 30 seconds");
             }
         }
     }

@@ -1,6 +1,7 @@
 package com.lavyoung.ai.linkssh.execution;
 
 
+import com.lavyoung.ai.linkssh.execution.internal.validation.DurationChecks;
 import com.lavyoung.ai.linkssh.host.HostId;
 
 import java.time.Duration;
@@ -81,16 +82,8 @@ public interface SshSessionManagement {
             Objects.requireNonNull(callerSessionId, "Caller session id must not be null");
             Objects.requireNonNull(sessionId, "SSH session id must not be null");
             Objects.requireNonNull(hostId, "Host id must not be null");
-            Objects.requireNonNull(connectTimeout, "Connect timeout must not be null");
-            Objects.requireNonNull(authenticationTimeout, "Authentication timeout must not be null");
-
-            if (connectTimeout.isZero() || connectTimeout.isNegative()) {
-                throw new IllegalArgumentException("Connect timeout must be positive");
-            }
-
-            if (authenticationTimeout.isZero() || authenticationTimeout.isNegative()) {
-                throw new IllegalArgumentException("Authentication timeout must be positive");
-            }
+            connectTimeout = DurationChecks.requirePositive(connectTimeout, "Connect timeout");
+            authenticationTimeout = DurationChecks.requirePositive(authenticationTimeout, "Authentication timeout");
         }
     }
 }

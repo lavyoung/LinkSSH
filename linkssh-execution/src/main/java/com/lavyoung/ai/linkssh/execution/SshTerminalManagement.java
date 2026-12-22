@@ -1,5 +1,6 @@
 package com.lavyoung.ai.linkssh.execution;
 
+import com.lavyoung.ai.linkssh.execution.internal.validation.DurationChecks;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.UUID;
@@ -140,11 +141,7 @@ public interface SshTerminalManagement {
             Objects.requireNonNull(callerSessionId, "Caller session id must not be null");
             Objects.requireNonNull(sessionId, "SSH session id must not be null");
             Objects.requireNonNull(size, "SSH terminal size must not be null");
-            Objects.requireNonNull(timeout, "Terminal open timeout must not be null");
-
-            if (timeout.isZero() || timeout.isNegative()) {
-                throw new IllegalArgumentException("Terminal open timeout must be positive");
-            }
+            timeout = DurationChecks.requirePositive(timeout, "Terminal open timeout");
         }
 
         /**

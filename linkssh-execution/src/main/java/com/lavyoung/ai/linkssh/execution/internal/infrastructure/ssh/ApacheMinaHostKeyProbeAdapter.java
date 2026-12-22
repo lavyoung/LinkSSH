@@ -1,6 +1,7 @@
 package com.lavyoung.ai.linkssh.execution.internal.infrastructure.ssh;
 
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshHostKeyProbePort;
+import com.lavyoung.ai.linkssh.execution.internal.validation.DurationChecks;
 import com.lavyoung.ai.linkssh.host.SshEndpoint;
 import com.lavyoung.ai.linkssh.host.SshHostKeyFingerprint;
 import org.apache.sshd.client.SshClient;
@@ -58,9 +59,9 @@ final class ApacheMinaHostKeyProbeAdapter implements SshHostKeyProbePort {
     @Override
     public Observation probe(SshEndpoint endpoint, Duration timeout) throws InterruptedException {
         Objects.requireNonNull(endpoint, "SSH endpoint must not be null");
-        Objects.requireNonNull(timeout, "Probe timeout must not be null");
-        if (timeout.isZero() || timeout.isNegative() || timeout.compareTo(MAX_PROBE_TIMEOUT) > 0) {
-            throw new IllegalArgumentException("Probe timeout must be positive and at most 30 seconds");
+        DurationChecks.requirePositive(timeout, "Probe timeout");
+        if (timeout.compareTo(MAX_PROBE_TIMEOUT) > 0) {
+            throw new IllegalArgumentException("Probe timeout must not exceed 30 seconds");
         }
 
         if (Thread.currentThread().isInterrupted()) {

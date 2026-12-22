@@ -9,11 +9,13 @@
 ## 1. 文档状态
 
 - 状态：Active
-- 规划版本：2.59
+- 规划版本：2.64
 - 最后更新：2026-12-14
 - 当前阶段：原教程 1-6 已完成当前功能验收；真实连接、查询、断开、重启再连接、删除及取消信任由用户确认，错误密码及目标变更通过隔离自动化验证；
   当前进入 1-7 Shell/PTY 教程，SSH 连接可信身份及生命周期接入已通过实际验证，完整 Maven 共 690 项、零失败、3 项平台跳过；SSH
-  前端专项 57 项及构建通过，全量前端测试因耗时主动终止；下一块为终端应用编排，真实 Shell/PTY 与 xterm.js 尚未实现；第一章整体及第二章尚未完成
+  前端专项 57 项及构建通过，全量前端测试因耗时主动终止；终端应用服务及统一时长校验已通过实际验证，工具与 Execution
+  八个文件调用点完成，完整 Maven 共 709 项、零失败、3 项平台跳过；下一步为真实 Shell/PTY 适配器及输出缓存，xterm.js
+  尚未实现；第一章整体及第二章尚未完成
 - 技术基线：Java 21、Maven 3.9+、Spring Boot 4.1.x
 - Maven 坐标：`com.lavyoung.ai:linkssh`
 - 基础包名：`com.lavyoung.ai.linkssh`
@@ -1363,6 +1365,91 @@ tests/ssh-session-ui.test.mjs tests/ssh-session-api.test.mjs
 tests/ssh-session-store.test.mjs。本轮只改测试、规划和 README，未改生产代码。
 未创建验证日志或清理用户原有 AD 文件。下一块为终端应用编排，不提前引入 AI。
 
+### 2.60：终端应用服务完整手写块与隔离参考
+
+本轮核对上一块已提交，工作区仅保留两项既有 AD 文件。继续任务 F，提供单个
+SshTerminalApplicationService，统一实现 open/write/read/resize/close，复用已有
+公开契约、包内 SshTerminalRegistry 与内部 SshTerminalPort，不新增接口模块、
+传输协议或框架依赖。父连接可信归属通过既有 SshSessionManagement 查询；
+底层连接与通道打开的竞争仍须由后续 Adapter 原子协调，二次查询不能代替它。
+
+打开先校验父连接，再原子占位并调用端口；取得句柄后登记，再确认父连接仍在线。
+正常 EOF、不可访问或技术故障触发资源回收，只有底层关闭成功后才释放登记额度；
+关闭失败保留已登记句柄。读写/调整尺寸共享私有操作流程，借用输入不负责关闭，
+Output 原样交付并由调用方清理。应用层不持有全局或单通道锁等待读取，端口负责
+同方向串行和通道关闭竞争，避免等待读取阻塞键盘输入。补偿清理失败保留在
+suppressed；清理自身被中断时恢复线程标记，原 InterruptedException 继续传播。
+
+参考代码位于 Git 忽略的 target/tutorial-terminal，指定 Java 21 javac 编译及
+TerminalReferenceCheck 共十二个隔离场景通过，包含身份拒绝、计额/重复打开、
+空结果及失败释放、父连接打开期间终止、关闭失败与异常保留、输入借用、输出
+所有权/EOF、读取不阻塞写入、打开中并发及补偿中断。仅为参考验证，不代表生产
+应用服务或真实 SSH 通道已完成。实际 Execution 及依赖 compile 通过。
+本轮只直接更新规划和 README，未修改业务源码。用户手写后先核验并补真实 JUnit，
+再继续 Shell/PTY、缓存和资源协调；Adapter 未存在前不提前注册终端 Spring Bean。
+
+### 2.61：作者、类型版本与显式变量类型约束
+
+按用户新增要求同步本地 AGENTS.md 与受版本管理的
+docs/development/code-and-build-standards.md：新增 Java 文件的顶层类型必须
+在 Javadoc 包含 author、version，since 不替代 version；禁止 Java var，
+使用明确类型及泛型，涵盖生产、测试和教程示例。既有代码随相关任务调整，
+不附带全仓替换。本地 AGENTS.md 继续由 Git 忽略，不改变既定版本控制约定。
+
+上一轮终端应用服务参考已补作者和版本并改为显式类型，参考检查继续通过；
+用户正在手写的生产文件保留，不因更新约束自动改写。当前仍停留任务 F 的
+终端应用编排核验，未推进真实通道或增加依赖。
+
+### 2.62：终端应用服务实际核验，先恢复构造预算校验
+
+用户已写入 SshTerminalApplicationService，具有作者、版本及显式变量类型。
+指定 Java 21 运行 mvn -B -pl linkssh-execution -am compile 通过。发现构造器
+的 requirePositive (cleanupTimeout) 被注释，使 null、零和负数可成为实例状态。
+助手新增 SshTerminalApplicationServiceTest，符合最新作者/版本和禁止 var 约束。
+实际九项测试中六项通过，覆盖父连接拒绝、跨调用者不访问通道、关闭失败保留
+登记并重试、Output 所有权与 EOF 清理、主异常和清理异常保留、读取不阻塞输入；
+三项非法构造预算测试失败，明确复现空值和非正数未拒绝。
+
+执行 -Dtest=SshTerminalApplicationServiceTest
+-Dsurefire.failIfNoSpecifiedTests=false test 失败，属于生产输入约束缺陷，不修改
+测试预期掩盖问题。业务代码由用户手写，本轮仅新增测试并更新文档，指导恢复
+构造器校验后重跑当前专项，尚不进入 Adapter 或 Spring 装配。用户已要求不再
+处理上一轮参考代码，本轮未读写或执行该参考。既有两项 AD 文件保持原样。
+
+### 2.63：统一 Execution 内时长基础校验的手写方案
+
+用户已恢复终端服务构造预算校验；实际 SshTerminalApplicationServiceTest
+九项全部通过。用户要求检查并说明 requirePositive 的统一方式，生产源码扫描
+共十一份文件：Execution 八份、Interfaces 一份、Bootstrap 两份。当前块限定
+Execution 八份，新增内部 validation.DurationChecks（纯 JDK、无状态、无依赖
+注入），只集中非空及正数校验并返回原 Duration，不增加纳秒转换、默认值或上限。
+新增内部技术目录职责限定为输入校验，不扩大模块公开 API 或 shared-kernel。
+
+三个服务/Adapter 的重复私有校验方法和五份内联校验同步替换；探测三十秒、
+确认五分钟上限仍留对应调用方维护。Interfaces 与 Bootstrap 不引用 Execution
+internal；它们的纳秒溢出及本地认证有效期等规则保持原所属模块。本轮提供
+完整工具文件和八份精确替换步骤，业务代码仍由用户手写。写完后补工具边界
+及既有调用方回归，验证模块架构；本轮不宣称该重构已经完成。
+
+### 2.64：经授权完成统一时长校验与调用方回归
+
+用户明确授权本轮直接执行。新增 Execution 内部 validation.DurationChecks，
+只集中非空和正数校验，返回原 Duration。同步替换三个门面、两个应用服务、
+确认注册表和两个 SSH Adapter 共八份文件，删除三个私有重复方法；扫描确认
+Execution 生产源码仅工具内保留 isZero/isNegative 判断，未新增 var。探测三十秒
+和确认有效期五分钟继续由原调用方维护；Interfaces、Bootstrap 与依赖清单未改。
+
+新增 DurationChecksTest 七项，覆盖一纳秒、零、负数、空值、参数描述及巨大正值
+不隐式限制/转换；终端应用测试新增三项打开命令预算边界，合计十二项通过。
+工具和新测试具有作者与版本信息。复用既有命令、注册表、实际回环 SSH、HTTP
+与装配测试验证所有调用链，不以工具测试代替调用方行为。
+
+指定 Java 21 顺序执行最小专项（57 项）、mvn -B -pl linkssh-execution -am test、
+mvn -B clean verify 均通过。全量共 709 项，零失败/错误、3 项平台条件跳过；
+Modulith 两项及 ArchUnit 十五项通过。十份 flattened POM 均无 revision 占位符。
+本轮未创建命令输出日志，既有 AD 文件和用户暂存状态保留，未提交或推送。
+本轮直接修改授权仅限本次校验统一，后续 Shell/PTY 业务实现恢复教程手写模式。
+
 用户指出 LinkSshLocalApiSessionInput 第 33 行协议常量重复的 TODO。只读核验
 确认 TOKEN_LENGTH=32 在 Java 初始化读取和会话校验重复，过滤器还硬编码
 Authorization 长度 71；Rust 初始化、就绪和关闭适配器也各自表达对应协议值。
@@ -2347,6 +2434,11 @@ Hikari 的 Shutdown completed 日志。首次脚本因此误判失败；报告�
 
 | 日期       | 版本 | 变更                                                                                                               |
 |------------|------|--------------------------------------------------------------------------------------------------------------------|
+| 2026-12-14 | 2.64 | 经授权统一 Execution 八份时长校验并删除三份重复方法；全量 Maven 709 项零失败、三项平台跳过，架构验证通过           |
+| 2026-12-14 | 2.63 | 构造预算已恢复、终端九项实际回归通过；规划统一 Execution 八份校验，提供完整手写方案                                |
+| 2026-12-14 | 2.62 | 终端应用服务实际编译通过；新增九项回归六通过、三项复现关闭预算校验被注释，停在当前修正                             |
+| 2026-12-14 | 2.61 | 新增类型必须有作者和版本，禁止 Java var；同步本地协作约束、工程规范及上一轮参考示例                                |
+| 2026-12-14 | 2.60 | 推进单个终端应用服务完整手写块；隔离参考十二项及现有模块编译通过，真实通道和 Spring 装配仍待实现                   |
 | 2026-12-14 | 2.59 | 连接归属实际接入及全量 Maven 690 项验证通过；补 Boot/HTTP/生命周期回归，前端构建通过，终端应用编排待手写           |
 | 2026-12-14 | 2.58 | 误导入及自抑制已修正，完整后端生产编译通过；显式断开仍误用字段预算，停在当前一行修正                               |
 | 2026-12-14 | 2.57 | 实际手写编译失败，定位内层误导入 Adapter、断开预算误用及异常自抑制保护缺失；暂停推进，等待当前修正                 |

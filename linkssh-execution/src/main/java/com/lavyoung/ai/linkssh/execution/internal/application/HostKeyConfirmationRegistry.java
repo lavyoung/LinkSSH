@@ -1,6 +1,7 @@
 package com.lavyoung.ai.linkssh.execution.internal.application;
 
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshHostKeyProbePort;
+import com.lavyoung.ai.linkssh.execution.internal.validation.DurationChecks;
 import com.lavyoung.ai.linkssh.host.HostId;
 
 import java.time.Clock;
@@ -57,10 +58,10 @@ final class HostKeyConfirmationRegistry {
      */
     HostKeyConfirmationRegistry(Clock clock, Duration lifetime, int capacity) {
         this.clock = Objects.requireNonNull(clock, "Clock must not be null");
-        this.lifetime = Objects.requireNonNull(lifetime, "Lifetime must not be null");
+        this.lifetime = DurationChecks.requirePositive(lifetime, "Confirmation lifetime");
 
-        if (lifetime.isZero() || lifetime.isNegative() || lifetime.compareTo(Duration.ofMinutes(5)) > 0) {
-            throw new IllegalArgumentException("Confirmation lifetime must be positive and at most five minutes");
+        if (lifetime.compareTo(Duration.ofMinutes(5)) > 0) {
+            throw new IllegalArgumentException("Confirmation lifetime must not exceed five minutes");
         }
         if (capacity < 1 || capacity > 1024) {
             throw new IllegalArgumentException("Confirmation capacity must be between 1 and 1024");

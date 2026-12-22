@@ -7,6 +7,7 @@ import com.lavyoung.ai.linkssh.execution.SshSessionStatus;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshCredentialMaterial;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshCredentialResolverPort;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshSessionPort;
+import com.lavyoung.ai.linkssh.execution.internal.validation.DurationChecks;
 import com.lavyoung.ai.linkssh.host.SshConnectionTarget;
 import org.apache.sshd.client.SshClient;
 import org.apache.sshd.client.future.ConnectFuture;
@@ -124,8 +125,8 @@ final class ApacheMinaSshSessionAdapter implements SshSessionPort, AutoCloseable
     public SshConnectionResult connect(SshSessionId sessionId, SshConnectionTarget target, Duration connectTimeout, Duration authenticationTimeout) {
         Objects.requireNonNull(sessionId, "SSH session id must not be null");
         Objects.requireNonNull(target, "SSH connection target must not be null");
-        requirePositive(connectTimeout, "SSH connect timeout");
-        requirePositive(authenticationTimeout, "SSH authentication timeout");
+        DurationChecks.requirePositive(connectTimeout, "SSH connect timeout");
+        DurationChecks.requirePositive(authenticationTimeout, "SSH authentication timeout");
 
         if (closed) {
             return new SshConnectionResult.Failed(sessionId, SshConnectionFailure.CLIENT_UNAVAILABLE);
@@ -208,7 +209,7 @@ final class ApacheMinaSshSessionAdapter implements SshSessionPort, AutoCloseable
     @Override
     public void disconnect(SshSessionId sessionId, Duration closeTimeout) {
         Objects.requireNonNull(sessionId, "SSH session id must not be null");
-        requirePositive(closeTimeout, "SSH close timeout");
+        DurationChecks.requirePositive(closeTimeout, "SSH close timeout");
 
         while (true) {
             SessionSlot slot = sessions.get(sessionId);
@@ -345,12 +346,6 @@ final class ApacheMinaSshSessionAdapter implements SshSessionPort, AutoCloseable
         }
     }
 
-    private static void requirePositive(Duration timeout, String parameterName) {
-        Objects.requireNonNull(timeout, parameterName + " must not be null");
-        if (timeout.isZero() || timeout.isNegative()) {
-            throw new IllegalArgumentException(parameterName + " must be positive");
-        }
-    }
 
     private SshConnectionResult failed(SessionSlot slot, SshSessionId sessionId, SshConnectionFailure failure,
                                        ClientSession session, Duration closeTimeout) {

@@ -5,6 +5,7 @@ import com.lavyoung.ai.linkssh.execution.SshSessionId;
 import com.lavyoung.ai.linkssh.execution.SshSessionManagement;
 import com.lavyoung.ai.linkssh.execution.SshSessionStatus;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshSessionPort;
+import com.lavyoung.ai.linkssh.execution.internal.validation.DurationChecks;
 import com.lavyoung.ai.linkssh.host.HostManagement;
 import com.lavyoung.ai.linkssh.host.SshConnectionTarget;
 
@@ -63,8 +64,7 @@ public final class SshSessionApplicationService implements SshSessionManagement 
         this.hostManagement = Objects.requireNonNull(hosts, "Host management must not be null");
         this.sessionPort = Objects.requireNonNull(sessions, "SSH session port must not be null");
         this.owners = new SshSessionOwnership(capacity);
-        requirePositive(cleanupTimeout);
-        this.cleanupTimeout = cleanupTimeout;
+        this.cleanupTimeout = DurationChecks.requirePositive(cleanupTimeout, "SSH cleanup timeout");
     }
 
 
@@ -140,7 +140,7 @@ public final class SshSessionApplicationService implements SshSessionManagement 
     public void disconnect(UUID callerSessionId, SshSessionId sessionId, Duration closeTimeout) {
         Objects.requireNonNull(callerSessionId, "Caller session id must not be null");
         Objects.requireNonNull(sessionId, "SSH session id must not be null");
-        requirePositive(closeTimeout);
+        DurationChecks.requirePositive(closeTimeout, "SSH close timeout");
 
         Optional<SshSessionOwnership.Ownership> found = owners.find(callerSessionId, sessionId);
         if (found.isEmpty()) {
@@ -201,13 +201,4 @@ public final class SshSessionApplicationService implements SshSessionManagement 
         owners.release(ownership);
     }
 
-    /**
-     * 校验底层关闭等待预算。
-     */
-    private static void requirePositive(Duration timeout) {
-        Objects.requireNonNull(timeout, "SSH cleanup timeout must not be null");
-        if (timeout.isZero() || timeout.isNegative()) {
-            throw new IllegalArgumentException("SSH cleanup timeout must be positive");
-        }
-    }
 }

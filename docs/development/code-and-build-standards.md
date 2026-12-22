@@ -89,7 +89,26 @@ Spring Modulith 和 ArchUnit 在 `mvn verify` 中自动检查可以机械验证�
 - 时间类型使用 `java.time`，不新增 `Date` 或 `SimpleDateFormat`。
 - 领域事件使用过去式，表达已经发生的事实。
 - 公开类型和核心公共方法编写 Javadoc，项目版本沿革使用 `@since`。
+- 新增 Java 文件的顶层类型（类、接口、枚举和 record）必须在类型 Javadoc 中填写
+  `@author` 和 `@version`，生产代码、测试代码及教程示例遵守同一规则。
+  作者沿用项目约定，`@version` 表达类型版本；`@since` 可以保留，不能替代版本标签。
+- 禁止使用 Java `var`，局部变量、普通/增强 for 循环、try-with-resources 及显式声明的
+  Lambda 参数均须使用准确的类型和泛型。Lambda 可以使用不带类型的参数写法，
+  不得用 `Object`、原始泛型或无必要的强制转换掩盖类型。新增及当前修改范围内执行，
+  既有代码随相关步骤调整，不进行与任务无关的全仓替换。
 - 不在日志、异常、Trace 或审计正文中输出密码、私钥、Token 或凭据正文。
+
+新增类型的 Javadoc 标签示例：
+
+```java
+/**
+ * 编排人工终端的生命周期。
+ *
+ * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
+ * @version 0.1.0
+ * @since 0.1.0
+ */
+```
 
 ## 7. 测试规范
 
