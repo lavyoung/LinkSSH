@@ -96,14 +96,7 @@ final class TerminalOutputSession {
      * @throws IOException              输出流关闭失败或读取线程未及时退出时抛出
      */
     void close(Duration timeout) throws IOException, InterruptedException {
-        DurationChecks.requirePositive(timeout, "Terminal output close timeout");
-        long budget;
-        try {
-            budget = timeout.toNanos();
-        } catch (ArithmeticException overflow) {
-            throw new IllegalArgumentException("Terminal output close timeout is too large", overflow);
-        }
-
+        long budget = DurationChecks.positiveNanos(timeout, "Terminal output close timeout");
         if (Thread.currentThread() == reader) {
             throw new IllegalStateException("Terminal output reader cannot wait for itself");
         }

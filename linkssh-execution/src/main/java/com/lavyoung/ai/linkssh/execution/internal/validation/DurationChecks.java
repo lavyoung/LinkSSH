@@ -4,10 +4,10 @@ import java.time.Duration;
 import java.util.Objects;
 
 /**
- * 提供 Execution 模块内部共用的时长基础校验。
+ * 提供 Execution 模块内部共用的时长校验与精确纳秒转换。
  *
- * <p>只校验非空与正数，不规定默认值、业务上限或时间单位转换。
- * 无状态，不依赖 Spring，不作为跨模块公开 API。</p>
+ * <p>不规定默认值或业务上限。仅需要正数校验时使用 requirePositive；
+ * 需要纳秒等待预算时使用 positiveNanos，并校验表示范围。</p>
  *
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
  * @version 0.1.0
@@ -29,8 +29,8 @@ public final class DurationChecks {
      * @param duration      待校验的时长
      * @param parameterName 用于诊断的固定参数名称
      * @return 校验通过的原时长对象
-     * @throws NullPointerException     当时长或参数名称为空时抛出
-     * @throws IllegalArgumentException 当时长为零或负数时抛出
+     * @throws NullPointerException     时长或参数名称为空时抛出
+     * @throws IllegalArgumentException 时长为零或负数时抛出
      */
     public static Duration requirePositive(Duration duration, String parameterName) {
         Objects.requireNonNull(parameterName, "Duration parameter name must not be null");
@@ -41,5 +41,27 @@ public final class DurationChecks {
         }
 
         return duration;
+    }
+
+    /**
+     * 将严格为正的时长精确转换为纳秒等待预算。
+     *
+     * <p>复用正数校验。超过 long 纳秒表示范围时明确拒绝，
+     * 保留原始溢出原因，不截断或使用替代值。</p>
+     *
+     * @param duration      待转换的正数时长
+     * @param parameterName 用于诊断的固定参数名称
+     * @return 严格大于零的纳秒数
+     * @throws NullPointerException     时长或参数名称为空时抛出
+     * @throws IllegalArgumentException 时长非正数或无法表示为纳秒时抛出
+     */
+    public static long positiveNanos(Duration duration, String parameterName) {
+        requirePositive(duration, parameterName);
+
+        try {
+            return duration.toNanos();
+        } catch (ArithmeticException overflow) {
+            throw new IllegalArgumentException(parameterName + " is too large", overflow);
+        }
     }
 }

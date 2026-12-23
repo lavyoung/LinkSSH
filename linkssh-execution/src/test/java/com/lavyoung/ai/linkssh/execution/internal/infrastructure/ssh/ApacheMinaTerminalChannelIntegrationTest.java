@@ -1,0 +1,266 @@
+package com.lavyoung.ai.linkssh.execution.internal.infrastructure.ssh;
+
+import com.lavyoung.ai.linkssh.execution.*;
+import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.PasswordCredentialMaterial;
+import com.lavyoung.ai.linkssh.host.CredentialReference;
+import com.lavyoung.ai.linkssh.host.HostId;
+import com.lavyoung.ai.linkssh.host.SshConnectionTarget;
+import com.lavyoung.ai.linkssh.host.SshHostKeyFingerprint;
+import org.apache.sshd.client.channel.ChannelShell;
+import org.apache.sshd.common.config.keys.KeyUtils;
+import org.apache.sshd.common.digest.BuiltinDigests;
+import org.apache.sshd.common.keyprovider.KeyPairProvider;
+import org.apache.sshd.server.Environment;
+import org.apache.sshd.server.ExitCallback;
+import org.apache.sshd.server.Signal;
+import org.apache.sshd.server.SshServer;
+import org.apache.sshd.server.channel.ChannelSession;
+import org.apache.sshd.server.command.Command;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * 通过已认证且校验主机密钥的真实回环连接验证终端组合链路。
+ *
+ * <p>服务端只回显合成字节，不启动操作系统 Shell 或执行系统命令。</p>
+ *
+ * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
+ * @version 0.1.0
+ */
+class ApacheMinaTerminalChannelIntegrationTest {
+    private static final Duration WAIT = Duration.ofSeconds(5);
+    private static final String TEST_USERNAME = "terminal-fixture";
+    private static final String TEST_PASSWORD = "synthetic-terminal-fixture";
+    private SshServer server;
+    private ApacheMinaSshSessionAdapter sessions;
+    private SshSessionId sessionId;
+    private ApacheMinaTerminalChannel terminal;
+    private final BlockingQueue<EchoShell> shells = new LinkedBlockingQueue<>();
+
+    @BeforeEach
+    void startAuthenticatedLoopback() throws Exception {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        KeyPair hostKey = generator.generateKeyPair();
+        server = SshServer.setUpDefaultServer();
+        server.setHost("127.0.0.1");
+        server.setPort(0);
+        server.setKeyPairProvider(KeyPairProvider.wrap(hostKey));
+        server.setPasswordAuthenticator((username, password, session) ->
+            TEST_USERNAME.equals(username) && TEST_PASSWORD.equals(password));
+        server.setShellFactory(channel -> {
+            EchoShell shell = new EchoShell();
+            shells.add(shell);
+            return shell;
+        });
+        server.start();
+        CredentialReference credential = new CredentialReference(UUID.randomUUID());
+        sessions = new ApacheMinaSshSessionAdapter(reference -> credential.equals(reference)
+            ? Optional.of(new PasswordCredentialMaterial(TEST_PASSWORD.toCharArray())) : Optional.empty());
+        sessions.start();
+        sessionId = SshSessionId.newId();
+        SshConnectionTarget target = new SshConnectionTarget(new HostId(UUID.randomUUID()),
+            "127.0.0.1", server.getPort(), TEST_USERNAME, credential,
+            new SshHostKeyFingerprint(KeyUtils.getFingerPrint(BuiltinDigests.sha256, hostKey.getPublic())));
+        assertInstanceOf(SshConnectionResult.Connected.class, sessions.connect(sessionId, target, WAIT, WAIT));
+    }
+
+    @AfterEach
+    void stopOwnedResources() throws Exception {
+        try {
+            if (terminal != null) terminal.close(WAIT);
+        } finally {
+            try {
+                if (sessions != null) sessions.close();
+            } finally {
+                if (server != null && server.isStarted()) server.stop(true);
+            }
+        }
+    }
+
+    @Test
+    void shouldRoundTripBytesResizeAndReuseParentAfterClosingOnlyTerminal() throws Exception {
+        ChannelShell raw = sessions.openShell(sessionId, new SshTerminalSize(100, 30), WAIT).orElseThrow();
+        terminal = new ApacheMinaTerminalChannel(raw, 128, WAIT);
+        EchoShell shell = awaitShell();
+        assertEquals("100", shell.environment.getEnv().get(Environment.ENV_COLUMNS));
+        assertEquals("30", shell.environment.getEnv().get(Environment.ENV_LINES));
+        byte[] synthetic = new byte[]{0, 1, 2, 13, 10, (byte) 0xff};
+        try (SshTerminalData input = SshTerminalData.copyOf(synthetic, 0, synthetic.length)) {
+            assertEquals(SshTerminalManagement.WriteResult.WRITTEN, terminal.write(input, WAIT));
+            assertEquals(synthetic.length, input.size());
+            assertBytes(terminal, synthetic);
+        } finally {
+            Arrays.fill(synthetic, (byte) 0);
+        }
+        assertEquals(SshTerminalManagement.ResizeResult.RESIZED,
+            terminal.resize(new SshTerminalSize(132, 41), WAIT));
+        assertTrue(shell.resized.await(5, TimeUnit.SECONDS));
+        assertEquals("132", shell.environment.getEnv().get(Environment.ENV_COLUMNS));
+        assertEquals("41", shell.environment.getEnv().get(Environment.ENV_LINES));
+        terminal.close(WAIT);
+        assertTrue(shell.destroyed.await(5, TimeUnit.SECONDS));
+        assertNull(shell.failure.get());
+        assertEquals(Optional.of(SshSessionStatus.CONNECTED), sessions.findStatus(sessionId));
+        ChannelShell reopened = sessions.openShell(sessionId, new SshTerminalSize(80, 24), WAIT).orElseThrow();
+        terminal = new ApacheMinaTerminalChannel(reopened, 128, WAIT);
+        awaitShell();
+    }
+
+    @Test
+    void shouldRetainFinalOutputUntilAcknowledgedAfterRemoteShellExits() throws Exception {
+        ChannelShell raw = sessions.openShell(sessionId, new SshTerminalSize(80, 24), WAIT).orElseThrow();
+        terminal = new ApacheMinaTerminalChannel(raw, 128, WAIT);
+        EchoShell shell = awaitShell();
+        CountDownLatch closed = new CountDownLatch(1);
+        raw.addCloseFutureListener(future -> closed.countDown());
+        byte[] tail = new byte[]{7, 8, 9};
+        shell.output.write(tail);
+        shell.output.flush();
+        shell.exit.onExit(0);
+        assertTrue(closed.await(5, TimeUnit.SECONDS));
+        assertFalse(raw.isOpen());
+        assertBytes(terminal, tail);
+        assertEquals(SshTerminalManagement.ReadState.END_OF_STREAM, terminal.read(tail.length, 128, WAIT));
+        Arrays.fill(tail, (byte) 0);
+        assertEquals(Optional.of(SshSessionStatus.CONNECTED), sessions.findStatus(sessionId));
+    }
+
+    private EchoShell awaitShell() throws InterruptedException {
+        EchoShell shell = shells.poll(5, TimeUnit.SECONDS);
+        assertNotNull(shell, "Server did not receive the Shell request");
+        assertTrue(shell.started.await(5, TimeUnit.SECONDS));
+        return shell;
+    }
+
+    @Test
+    void shouldReleaseRemoteShellAfterInputFailureWithoutClosingParent() throws Exception {
+        ChannelShell raw = sessions.openShell(sessionId, new SshTerminalSize(80, 24), WAIT).orElseThrow();
+        terminal = new ApacheMinaTerminalChannel(raw, 128, WAIT);
+        EchoShell shell = awaitShell();
+        raw.getInvertedIn().close();
+        try (SshTerminalData input = SshTerminalData.copyOf(new byte[]{1, 2}, 0, 2)) {
+            assertThrows(UncheckedIOException.class, () -> terminal.write(input, WAIT));
+        }
+        assertTrue(shell.destroyed.await(5, TimeUnit.SECONDS));
+        assertNull(shell.failure.get());
+        assertEquals(Optional.of(SshSessionStatus.CONNECTED), sessions.findStatus(sessionId));
+    }
+
+    private static void assertBytes(ApacheMinaTerminalChannel terminal, byte[] expected) throws Exception {
+        byte[] actual = new byte[expected.length];
+        int received = 0;
+        try {
+            while (received < actual.length) {
+                try (SshTerminalManagement.Output block = assertInstanceOf(SshTerminalManagement.Output.class,
+                    terminal.read(received, actual.length - received, WAIT))) {
+                    assertEquals(received, block.offset());
+                    received += block.data().copyTo(actual, received);
+                }
+            }
+            assertArrayEquals(expected, actual);
+        } finally {
+            Arrays.fill(actual, (byte) 0);
+        }
+    }
+
+    /**
+     * 实际 SSH 传输后的合成字节回显器，拥有且回收自己的读取线程。
+     *
+     * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
+     * @version 0.1.0
+     */
+    private static final class EchoShell implements Command {
+        private InputStream input;
+        private OutputStream output;
+        private ExitCallback exit;
+        private Environment environment;
+        private Thread reader;
+        private volatile boolean stopping;
+        private final CountDownLatch started = new CountDownLatch(1);
+        private final CountDownLatch resized = new CountDownLatch(1);
+        private final CountDownLatch destroyed = new CountDownLatch(1);
+        private final AtomicReference<Throwable> failure = new AtomicReference<>();
+
+        @Override
+        public void setInputStream(InputStream input) {
+            this.input = input;
+        }
+
+        @Override
+        public void setOutputStream(OutputStream output) {
+            this.output = output;
+        }
+
+        @Override
+        public void setErrorStream(OutputStream error) {
+            // 此回显器只使用普通输出，合成字节不写入诊断日志。
+        }
+
+        @Override
+        public void setExitCallback(ExitCallback exit) {
+            this.exit = exit;
+        }
+
+        @Override
+        public void start(ChannelSession channel, Environment environment) {
+            this.environment = environment;
+            environment.addSignalListener((changed, signal) -> resized.countDown(), Signal.WINCH);
+            reader = Thread.ofVirtual().name("terminal-fixture-echo").start(this::echo);
+            started.countDown();
+        }
+
+        private void echo() {
+            byte[] batch = new byte[64];
+            try {
+                int count;
+                while ((count = input.read(batch)) >= 0) {
+                    if (count > 0) {
+                        output.write(batch, 0, count);
+                        output.flush();
+                        Arrays.fill(batch, (byte) 0);
+                    }
+                }
+            } catch (IOException | RuntimeException problem) {
+                if (!stopping) failure.compareAndSet(null, problem);
+            } finally {
+                Arrays.fill(batch, (byte) 0);
+            }
+        }
+
+        @Override
+        public void destroy(ChannelSession channel) throws Exception {
+            stopping = true;
+            try {
+                input.close();
+            } finally {
+                if (reader != null) {
+                    reader.interrupt();
+                    if (!reader.join(WAIT)) {
+                        failure.compareAndSet(null, new IOException("Synthetic echo task did not stop"));
+                    }
+                }
+                destroyed.countDown();
+            }
+        }
+    }
+}

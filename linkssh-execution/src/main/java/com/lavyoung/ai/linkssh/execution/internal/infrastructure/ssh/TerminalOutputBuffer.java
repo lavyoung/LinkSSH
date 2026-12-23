@@ -159,19 +159,12 @@ final class TerminalOutputBuffer implements AutoCloseable {
      * @throws RuntimeException         保留的技术故障原样传播
      */
     SshTerminalManagement.ReadResult read(long offset, int maxBytes, Duration timeout) throws InterruptedException {
-        DurationChecks.requirePositive(timeout, "Terminal output read timeout");
+        long budget = DurationChecks.positiveNanos(timeout, "Terminal output read timeout");
         if (offset < 0 || maxBytes < 1 || maxBytes > SshTerminalData.MAX_BYTES) {
             throw new IllegalArgumentException("Terminal output position or block limit is invalid");
         }
-
-        long budget;
-        try {
-            budget = timeout.toNanos();
-        } catch (ArithmeticException overflow) {
-            throw new IllegalArgumentException("Terminal output read timeout is too large", overflow);
-        }
-
         long started = System.nanoTime();
+
         if (!reading.compareAndSet(false, true)) {
             return SshTerminalManagement.ReadState.READ_BUSY;
         }

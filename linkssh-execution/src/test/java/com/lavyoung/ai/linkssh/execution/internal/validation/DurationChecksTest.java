@@ -9,7 +9,7 @@ import java.time.Duration;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * 验证时长基础校验的最小正值、非法输入和不附加业务上限的边界。
+ * 验证正数时长校验、纳秒精确转换及表示范围边界。
  *
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
  * @version 0.1.0
@@ -47,5 +47,40 @@ class DurationChecksTest {
     void shouldRejectMissingParameterDescription() {
         assertThrows(NullPointerException.class,
             () -> DurationChecks.requirePositive(Duration.ofSeconds(1), null));
+    }
+
+    @Test
+    void shouldConvertPositiveDurationsExactlyIncludingLargestNanosecondValue() {
+        assertEquals(1L, DurationChecks.positiveNanos(Duration.ofNanos(1), "Write timeout"));
+        assertEquals(1_000_000_007L,
+            DurationChecks.positiveNanos(Duration.ofSeconds(1, 7), "Write timeout"));
+        assertEquals(Long.MAX_VALUE,
+            DurationChecks.positiveNanos(Duration.ofNanos(Long.MAX_VALUE), "Cleanup timeout"));
+    }
+
+    @Test
+    void shouldRejectNanosecondOverflowAndRetainArithmeticCause() {
+        Duration firstOverflow = Duration.ofNanos(Long.MAX_VALUE).plusNanos(1);
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+            () -> DurationChecks.positiveNanos(firstOverflow, "Cleanup timeout"));
+        assertEquals("Cleanup timeout is too large", failure.getMessage());
+        assertInstanceOf(ArithmeticException.class, failure.getCause());
+    }
+
+    @Test
+    void shouldRejectMissingConversionArgumentsWithCallerDescription() {
+        NullPointerException failure = assertThrows(NullPointerException.class,
+            () -> DurationChecks.positiveNanos(null, "Close timeout"));
+        assertEquals("Close timeout must not be null", failure.getMessage());
+        assertThrows(NullPointerException.class,
+            () -> DurationChecks.positiveNanos(Duration.ofNanos(1), null));
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {0, -1, Long.MIN_VALUE})
+    void shouldRejectNonPositiveConversionBeforeUnitConversion(long nanos) {
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+            () -> DurationChecks.positiveNanos(Duration.ofNanos(nanos), "Write timeout"));
+        assertEquals("Write timeout must be positive", failure.getMessage());
     }
 }
