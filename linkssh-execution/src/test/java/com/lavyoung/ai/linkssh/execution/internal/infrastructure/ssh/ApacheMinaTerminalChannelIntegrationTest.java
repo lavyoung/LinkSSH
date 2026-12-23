@@ -62,6 +62,7 @@ class ApacheMinaTerminalChannelIntegrationTest {
         generator.initialize(2048);
         KeyPair hostKey = generator.generateKeyPair();
         server = SshServer.setUpDefaultServer();
+        server.setIoServiceFactoryFactory(SshIoTransport.newFactory());
         server.setHost("127.0.0.1");
         server.setPort(0);
         server.setKeyPairProvider(KeyPairProvider.wrap(hostKey));

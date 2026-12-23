@@ -132,6 +132,7 @@ class SshSessionConfigurationTest {
         AtomicReference<PasswordCredentialMaterial> loaded = new AtomicReference<>();
         try {
             server.setHost("127.0.0.1");
+            server.setIoServiceFactoryFactory(SshIoTransport.newFactory());
             server.setPort(0);
             server.setScheduledExecutorService(executor, false);
             server.setKeyPairProvider(KeyPairProvider.wrap(hostKey));

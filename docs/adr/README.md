@@ -46,6 +46,7 @@ ADR 编号一经使用不得重复。决策变化时新增 ADR，不重写历史
 | [0010](0010-build-time-desktop-distributions.md)         | 构建时选择一体桌面包或纯客户端包                   | Accepted |
 | [0011](0011-rest-component-reuse-and-maintainability.md) | 统一 REST 技术组件与复用边界，控制维护风险         | Accepted |
 | [0012](0012-localized-http-problem-facade.md)            | 枚举、统一 I18n 与公开 HTTP 问题响应门面           | Accepted |
+| [0013](0013-cross-platform-ssh-io-transport.md)          | 统一官方 MINA 传输，兼顾 Windows 与 macOS          | Accepted |
 
 ## 模板
 

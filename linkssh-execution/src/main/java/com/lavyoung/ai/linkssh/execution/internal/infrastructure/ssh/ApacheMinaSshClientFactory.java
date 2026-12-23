@@ -9,27 +9,35 @@ import org.apache.sshd.common.keyprovider.KeyIdentityProvider;
 /**
  * 创建满足 LinkSSH 安全基线的 Apache MINA SSH 客户端。
  *
- * <p>客户端不读取用户目录中的 SSH 配置或默认私钥，不允许交互式认证，
- * 并且强制使用固定主机指纹校验器。每次连接所需的凭据必须由 Execution
+ * <p>显式使用统一的 MINA 网络传输，不读取用户目录中的 SSH 配置或默认
+ * 私钥，不允许交互式认证，并强制校验服务器指纹。连接凭据由 Execution
  * 上下文按凭据引用显式提供。</p>
  *
- * <p>该工厂只负责客户端配置，不负责调用 {@link SshClient#start()} 或
- * {@link SshClient#stop()}。客户端生命周期由后续的会话适配器统一管理。</p>
+ * <p>该工厂只负责配置，不启动或关闭客户端；
+ * 客户端生命周期由创建它的基础设施适配器负责。</p>
  *
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
+ * @version 0.1.0
  * @since 0.1.0
  */
 final class ApacheMinaSshClientFactory {
 
-    private ApacheMinaSshClientFactory() {}
+    private ApacheMinaSshClientFactory() {
+    }
 
     /**
-     * 创建尚未启动且已经应用安全配置的 SSH 客户端。
+     * 创建尚未启动且已应用网络传输与安全配置的客户端。
+     * SSH 基础设施适配器
+     * → ApacheMinaSshClientFactory.create()
+     * → SshIoTransport.newFactory()
+     * → 客户端使用 MINA 传输建立连接
      *
      * @return 配置完成但尚未启动的 SSH 客户端
      */
     static SshClient create() {
         SshClient client = SshClient.setUpDefaultClient();
+        // 每个客户端使用独立的传输工厂，由客户端管理底层网络资源。
+        client.setIoServiceFactoryFactory(SshIoTransport.newFactory());
         // 拒绝指纹不匹配的服务器
         client.setServerKeyVerifier(new PinnedHostKeyVerifier());
         // 不隐式读取个人 ~/.ssh/config

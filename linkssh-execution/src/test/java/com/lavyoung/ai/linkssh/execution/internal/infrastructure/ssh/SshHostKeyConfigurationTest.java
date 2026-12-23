@@ -81,6 +81,7 @@ class SshHostKeyConfigurationTest {
         var requests = new AtomicInteger();
         var remoteClosed = new CountDownLatch(1);
         try (SshServer server = SshServer.setUpDefaultServer()) {
+            server.setIoServiceFactoryFactory(SshIoTransport.newFactory());
             server.setHost("127.0.0.1");
             server.setPort(0);
             server.setKeyPairProvider(KeyPairProvider.wrap(key));

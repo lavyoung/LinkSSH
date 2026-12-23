@@ -51,7 +51,10 @@
         <spring-ai.version>2.0.2</spring-ai.version>
         <spring-modulith.version>2.1.1</spring-modulith.version>
         <archunit.version>1.4.2</archunit.version>
+        <!-- SSH 协议库及其传输适配器。 -->
         <apache-sshd.version>2.20.0</apache-sshd.version>
+        <!-- 适配器使用的 MINA 网络引擎 -->
+        <apache-mina.version>2.0.31</apache-mina.version>
 
         <!-- Build plugin versions -->
         <flatten-maven-plugin.version>1.8.0</flatten-maven-plugin.version>
@@ -83,6 +86,16 @@
                 <groupId>org.apache.sshd</groupId>
                 <artifactId>sshd-core</artifactId>
                 <version>${apache-sshd.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.sshd</groupId>
+                <artifactId>sshd-mina</artifactId>
+                <version>${apache-sshd.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.mina</groupId>
+                <artifactId>mina-core</artifactId>
+                <version>${apache-mina.version}</version>
             </dependency>
             <!-- Platform native access -->
             <dependency>

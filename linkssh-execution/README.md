@@ -106,8 +106,16 @@ Shell 及输出资源关闭。生产写入器已写入，新增九项 SDK/流替
 三项真实 MINA 回环、十八项输入/组合测试及新增九项共享关闭边界测试全部通过，
 确认远端 Shell 释放且父连接仍可复用，正常退出尾部继续按确认位置读取。
 Execution 及依赖测试通过；全量 clean verify 共 778 项、零断言失败/错误、
-三项平台跳过，含架构验证。全量再次出现既有 MINA 后台执行器关闭竞争，仍待
-单独定位。父连接断开、自然退出尾部有界保留及模块停止触发清理仍待端口接线。
+三项平台跳过，含架构验证。既有后台异常已通过无 SSH 握手的监听器复现，定位为
+Windows NIO2 完成通知与 MINA NoCloseExecutor 关闭竞争，详见
+[诊断记录与最小复现](../docs/development/mina-nio2-shutdown-diagnosis.md)。
+修复按 [ADR-0013](../docs/adr/0013-cross-platform-ssh-io-transport.md) 统一采用官方
+MINA 传输，Windows/macOS 共享配置；参考五百轮启停、十二项真实回环和 Windows
+精简 Runtime 参考验证通过。用户已写入生产依赖、统一工厂及客户端入口，六处测试
+服务器同步显式选取 MINA；三十一项专项和全量 Maven 共 779 项通过，零失败/错误、
+三项平台跳过，报告未检出既有后台关闭异常栈。十份消费 POM 的 revision 已解析，
+后端 JAR 包含 sshd-mina 2.20.0 和 mina-core 2.0.31；macOS 实机与交付验收待完成。
+父连接断开、自然退出尾部有界保留及模块停止触发清理仍待端口接线。
 端口未实现前不提前注册 Bean。
 Shell/PTY Adapter 和 xterm.js 传输尚未实现，不代表已有命令交互能力。
 
