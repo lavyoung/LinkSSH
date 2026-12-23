@@ -1,19 +1,19 @@
 package com.lavyoung.ai.linkssh.execution.internal.infrastructure.ssh;
 
-import com.lavyoung.ai.linkssh.execution.SshConnectionFailure;
-import com.lavyoung.ai.linkssh.execution.SshConnectionResult;
-import com.lavyoung.ai.linkssh.execution.SshSessionId;
-import com.lavyoung.ai.linkssh.execution.SshSessionStatus;
+import com.lavyoung.ai.linkssh.execution.*;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshCredentialMaterial;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshCredentialResolverPort;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshSessionPort;
 import com.lavyoung.ai.linkssh.execution.internal.validation.DurationChecks;
 import com.lavyoung.ai.linkssh.host.SshConnectionTarget;
 import org.apache.sshd.client.SshClient;
+import org.apache.sshd.client.channel.ChannelShell;
 import org.apache.sshd.client.future.ConnectFuture;
 import org.apache.sshd.client.session.ClientSession;
+import org.apache.sshd.common.future.CancelOption;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.security.GeneralSecurityException;
 import java.time.Duration;
 import java.util.List;
@@ -290,6 +290,103 @@ final class ApacheMinaSshSessionAdapter implements SshSessionPort, AutoCloseable
         }
     }
 
+    /**
+     * 在已有认证连接上打开带 PTY 的 Shell，供同包终端适配使用。
+     *
+     * <p>与同一 SessionSlot 的连接替换、断开串行；不同连接可并行。
+     * 等待预算约束 MINA 打开操作，不包含取得会话槽监视器的时间。
+     * 成功仅表示通道打开且请求已发送，不表示远端提示符已经到达。</p>
+     *
+     * @param sessionId 已由应用层校验归属的父连接标识
+     * @param size      初始字符列数和行数
+     * @param timeout   正数打开等待预算，按 MINA 毫秒精度向上取整
+     * @return 已打开通道；父连接不可用或打开期间关闭时为空
+     * @throws NullPointerException     当任一参数为空时抛出
+     * @throws IllegalArgumentException 当预算非法或无法表示为毫秒时抛出
+     * @throws InterruptedException     当前线程中断或等待被中断时传播
+     * @throws IOException              网络或通道打开失败时传播
+     */
+    Optional<ChannelShell> openShell(SshSessionId sessionId, SshTerminalSize size, Duration timeout)
+        throws IOException, InterruptedException {
+        Objects.requireNonNull(sessionId, "SSH session id must not be null");
+        Objects.requireNonNull(size, "SSH terminal size must not be null");
+        DurationChecks.requirePositive(timeout, "Shell open timeout");
+
+        long timeoutMillis;
+        try {
+            timeoutMillis = timeout.toMillis();
+            if (timeout.getNano() % 1_000_000 != 0) {
+                timeoutMillis = Math.addExact(timeoutMillis, 1);
+            }
+        } catch (ArithmeticException overflow) {
+            throw new IllegalArgumentException("Shell open timeout is too large", overflow);
+        }
+
+        if (Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("Shell opening was interrupted before starting");
+        }
+
+        SessionSlot slot = sessions.get(sessionId);
+        if (slot == null || closed) {
+            return Optional.empty();
+        }
+
+        synchronized (slot) {
+            if (closed || sessions.get(sessionId) != slot) {
+                return Optional.empty();
+            }
+
+            markDisconnectedWhenClosed(slot);
+
+            ClientSession parent = slot.session;
+            if (slot.status != SshSessionStatus.CONNECTED || parent == null || !parent.isOpen() || !parent.isAuthenticated()) {
+                return Optional.empty();
+            }
+
+            ChannelShell candidate = parent.createShellChannel();
+            try {
+                // 请求伪终端，让 Shell 支持交互终端行为
+                candidate.setUsePty(true);
+                // 告诉服务器客户端的终端类型
+                candidate.setPtyType("xterm-256color");
+                // 	字符列数和行数
+                candidate.setPtyColumns(size.columns());
+                candidate.setPtyLines(size.rows());
+                // 当前不提供像素尺寸
+                candidate.setPtyWidth(0);
+                candidate.setPtyHeight(0);
+                // 将错误输出合并到终端输出，后续统一读取
+                candidate.setRedirectErrorStream(true);
+
+                candidate.open().verify(timeoutMillis, CancelOption.CANCEL_ON_TIMEOUT, CancelOption.CANCEL_ON_INTERRUPT);
+
+                if (closed || sessions.get(sessionId) != slot || slot.session != parent || !parent.isOpen()) {
+                    candidate.close(true);
+                    return Optional.empty();
+                }
+
+                if (!candidate.isOpen()) {
+                    throw new IOException("Shell channel closed during opening");
+                }
+                return Optional.of(candidate);
+            } catch (InterruptedIOException failure) {
+                // SocketTimeoutException 也继承此类型，不能误判为线程中断。
+                if (!(failure.getCause() instanceof InterruptedException)) {
+                    closeShellAfterFailure(candidate, failure);
+                    throw failure;
+                }
+                InterruptedException interrupted = new InterruptedException("Shell opening was interrupted");
+                interrupted.initCause(failure);
+                closeShellAfterFailure(candidate, interrupted);
+                throw interrupted;
+            } catch (IOException | RuntimeException | Error failure) {
+                closeShellAfterFailure(candidate, failure);
+                throw failure;
+            }
+        }
+    }
+
+
     private ClientSession openSession(SshConnectionTarget target, Duration connectTimeout) throws IOException {
         ConnectFuture connectFuture = client.connect(target.username(), target.hostname(), target.port(),
             PinnedHostKeyVerifier.connectionContext(target.expectedHostKeyFingerprint()), null);
@@ -357,6 +454,21 @@ final class ApacheMinaSshSessionAdapter implements SshSessionPort, AutoCloseable
     private void removeSlotWhenClosed(SshSessionId sessionId, SessionSlot slot) {
         if (closed) {
             sessions.remove(sessionId, slot);
+        }
+    }
+
+    /**
+     * 开始强制关闭候选通道，保留打开故障及关闭故障。
+     *
+     * <p>只关闭本次候选通道，不关闭父 SSH 连接。</p>
+     */
+    private static void closeShellAfterFailure(ChannelShell channel, Throwable failure) {
+        try {
+            channel.close(true);
+        } catch (RuntimeException | Error cleanupFailure) {
+            if (cleanupFailure != failure) {
+                failure.addSuppressed(cleanupFailure);
+            }
         }
     }
 

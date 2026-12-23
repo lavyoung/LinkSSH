@@ -56,8 +56,21 @@ no-store，缺失/无效身份返回 401，不进入用例。完整 Maven 验证
 工具七项边界测试及完整 Maven 验证通过：共 709 项，零失败、3 项平台条件跳过，
 包含实际回环 SSH、HTTP、Modulith 和 ArchUnit。新增类型均包含作者和版本信息，
 本轮新增及修改代码未使用 var。
-端口未实现前不提前注册 Bean。Shell/PTY Adapter、
-有界输出缓存、背压和 xterm.js 传输尚未实现，不代表已有命令交互能力。
+当前手写 `infrastructure.ssh.TerminalOutputBuffer`：固定环形容量，保留已交付但
+未确认的字节；read 的 offset 确认消费，确认后清零，返回副本不自动消费。
+容量满时生产者等待，确认或关闭唤醒，不静默丢弃；正常 EOF 先交付并确认尾部，
+技术故障保留原异常。并发读取返回 READ_BUSY，等待和追加不包裹网络 I/O。
+生产缓冲已写入，实际十五项专项及完整 Maven 724 项验证通过，零失败、三项平台
+条件跳过，包含 Modulith/ArchUnit。size/startOffset/deliveredOffset 字段注释已修正。
+既有 `ApacheMinaSshSessionAdapter.openShell` 已写入：在原 SessionSlot 内
+检查父连接并打开带 PTY 的 MINA 通道，不重新登录、不暴露 SDK 到公共 API。
+真实回环两项验证服务器收到指定 PTY 列/行和终端类型，以及父连接断开后客户端
+子通道关闭和服务端测试 Shell 销毁；使用测试 Command，不执行系统命令。
+全量 Maven 726 项零失败、三项平台条件跳过，包含模块架构验证。后续再包装为
+SshTerminalPort.Channel 并接入读写与资源回收，不把通道打开当作前端终端已接通。
+通道关闭须回收该缓冲并
+唤醒生产者，后续与 SessionSlot 一起协调。端口未实现前不提前注册 Bean。
+Shell/PTY Adapter 和 xterm.js 传输尚未实现，不代表已有命令交互能力。
 
 新增 `SshCredentialManagement` 提供密码保存和受控删除：由后端生成引用，复用既有
 加密存储，不返回秘密正文、不关联主机。调用方清理原数组，应用用例关闭内部
