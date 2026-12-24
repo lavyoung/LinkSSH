@@ -4,8 +4,12 @@ import org.apache.sshd.client.channel.ChannelShell;
 import org.apache.sshd.common.future.CloseFuture;
 import org.apache.sshd.common.future.DefaultCloseFuture;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.net.SocketTimeoutException;
 import java.time.Duration;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
@@ -59,9 +63,9 @@ class TerminalShellCloseTest {
         CloseFuture pending = mock(CloseFuture.class);
         long remaining = Duration.ofSeconds(1).toNanos();
         when(pending.isClosed()).thenReturn(false, true);
-        when(pending.awaitUninterruptibly(remaining, TimeUnit.NANOSECONDS)).thenReturn(true);
+        when(pending.await(anyLong(), eq(TimeUnit.NANOSECONDS))).thenReturn(true);
         TerminalShellClose.awaitOrForce(shell, pending, remaining);
-        verify(pending).awaitUninterruptibly(remaining, TimeUnit.NANOSECONDS);
+        verify(pending).await(longThat(wait -> wait > 0 && wait <= remaining), eq(TimeUnit.NANOSECONDS));
         verifyNoInteractions(shell);
     }
 
@@ -80,12 +84,12 @@ class TerminalShellCloseTest {
     }
 
     @Test
-    void shouldForceAfterWaitExpiresWithoutReportingProtocolSuccess() {
+    void shouldForceAfterWaitExpiresWithoutReportingProtocolSuccess() throws Exception {
         ChannelShell shell = mock(ChannelShell.class);
         CloseFuture pending = mock(CloseFuture.class);
-        long remaining = Duration.ofMillis(10).toNanos();
+        long remaining = Duration.ofSeconds(3).toNanos();
         assertThrows(IOException.class, () -> TerminalShellClose.awaitOrForce(shell, pending, remaining));
-        verify(pending).awaitUninterruptibly(remaining, TimeUnit.NANOSECONDS);
+        verify(pending).await(longThat(wait -> wait > 0 && wait <= remaining), eq(TimeUnit.NANOSECONDS));
         verify(shell).close(true);
     }
 
@@ -108,7 +112,44 @@ class TerminalShellCloseTest {
     }
 
     @Test
-    void shouldPreserveInterruptionWhileWaitingForActualMinaCloseFuture() throws Exception {
+    void shouldContinueAfterInterruptedWaitAndRestoreFlagWithoutResettingBudget() throws Exception {
+        ChannelShell shell = mock(ChannelShell.class);
+        CloseFuture pending = mock(CloseFuture.class);
+        long budget = Duration.ofSeconds(3).toNanos();
+        InterruptedIOException interruption = new InterruptedIOException("Synthetic interrupted wait");
+        interruption.initCause(new InterruptedException("Synthetic cancellation"));
+        when(pending.isClosed()).thenReturn(false, true);
+        when(pending.await(anyLong(), eq(TimeUnit.NANOSECONDS))).thenThrow(interruption).thenReturn(true);
+        try {
+            TerminalShellClose.awaitOrForce(shell, pending, budget);
+            assertTrue(Thread.currentThread().isInterrupted());
+            org.mockito.ArgumentCaptor<Long> waits = org.mockito.ArgumentCaptor.forClass(Long.class);
+            verify(pending, times(2)).await(waits.capture(), eq(TimeUnit.NANOSECONDS));
+            assertTrue(waits.getAllValues().get(0) > 0);
+            assertTrue(waits.getAllValues().get(0) <= budget);
+            assertTrue(waits.getAllValues().get(1) > 0);
+            assertTrue(waits.getAllValues().get(1) <= waits.getAllValues().get(0));
+            verifyNoInteractions(shell);
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
+    void shouldForceAndPreserveOtherInterruptedIoFailuresInsteadOfTreatingThemAsCancellation() throws Exception {
+        ChannelShell shell = mock(ChannelShell.class);
+        CloseFuture pending = mock(CloseFuture.class);
+        SocketTimeoutException original = new SocketTimeoutException("Synthetic transport timeout");
+        when(pending.await(anyLong(), eq(TimeUnit.NANOSECONDS))).thenThrow(original);
+        assertSame(original, assertThrows(SocketTimeoutException.class,
+            () -> TerminalShellClose.awaitOrForce(shell, pending, Duration.ofSeconds(3).toNanos())));
+        verify(shell).close(true);
+        assertFalse(Thread.currentThread().isInterrupted());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void shouldPreserveInterruptionWhileWaitingForActualMinaCloseFuture(boolean initiallyInterrupted) throws Exception {
         ChannelShell shell = mock(ChannelShell.class);
         DefaultCloseFuture pending = new DefaultCloseFuture("synthetic-terminal-close", null);
         CountDownLatch entered = new CountDownLatch(1);
@@ -116,6 +157,9 @@ class TerminalShellCloseTest {
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             Future<Boolean> task = executor.submit(() -> {
                 worker.set(Thread.currentThread());
+                if (initiallyInterrupted) {
+                    Thread.currentThread().interrupt();
+                }
                 entered.countDown();
                 TerminalShellClose.awaitOrForce(shell, pending, Duration.ofSeconds(3).toNanos());
                 return Thread.currentThread().isInterrupted();
@@ -129,7 +173,9 @@ class TerminalShellCloseTest {
                     }
                     Thread.sleep(1);
                 }
-                worker.get().interrupt();
+                if (!initiallyInterrupted) {
+                    worker.get().interrupt();
+                }
                 pending.setClosed();
                 assertTrue(task.get(3, TimeUnit.SECONDS));
                 verifyNoInteractions(shell);

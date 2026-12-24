@@ -6,6 +6,7 @@ import com.lavyoung.ai.linkssh.execution.SshTerminalManagement;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshTerminalPort;
 
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 管理当前进程的终端打开占位与活动通道关联，不执行网络操作。
@@ -22,16 +23,20 @@ final class SshTerminalRegistry {
      * 当前实例允许同时存在的打开中和活动终端数量。
      */
     private final int capacity;
-
     /**
      * 父连接索引，也是包含打开中资源的额度计数依据。
      */
     private final Map<SshSessionId, Reservation> reservations = new HashMap<>();
-
     /**
      * 仅登记已经成功打开并转交给应用层的通道。
      */
     private final Map<SshTerminalId, Registration> active = new HashMap<>();
+    /**
+     * 模块开始停止后，不再接受新预留或迟到的通道登记。
+     *
+     * <p>所有访问均在当前注册表的同步方法内完成。</p>
+     */
+    private boolean stopping;
 
     /**
      * 创建有界注册表。
@@ -48,16 +53,21 @@ final class SshTerminalRegistry {
     }
 
     /**
-     * 在网络打开前原子预留父连接和额度，不验证父连接授权。
+     * 在网络打开前原子预留父连接和额度。
      *
      * @param callerSessionId 上层已认证并授权的调用者身份
      * @param sessionId       上层已验证归属的父 SSH 连接
-     * @return 本次独占凭据，或重复打开、不可访问、容量已满的拒绝
+     * @return 本次预留，或停止、重复打开、不可访问、容量已满的拒绝
      * @throws NullPointerException 当任一参数为空时抛出
      */
     synchronized ReservationResult reserve(UUID callerSessionId, SshSessionId sessionId) {
         Objects.requireNonNull(callerSessionId, "Caller session id must not be null");
         Objects.requireNonNull(sessionId, "SSH session id must not be null");
+
+        if (stopping) {
+            return new Rejected(SshTerminalManagement.OpenRejection.SESSION_NOT_AVAILABLE);
+        }
+
         Reservation existing = reservations.get(sessionId);
         if (existing != null) {
             return new Rejected(existing.callerSessionId().equals(callerSessionId)
@@ -90,11 +100,59 @@ final class SshTerminalRegistry {
     synchronized boolean register(Reservation reservation, SshTerminalPort.Channel channel) {
         Objects.requireNonNull(reservation, "Terminal reservation must not be null");
         Objects.requireNonNull(channel, "Terminal channel must not be null");
-        if (reservations.get(reservation.sessionId()) != reservation || active.containsKey(reservation.terminalId())) {
+        if (stopping || reservations.get(reservation.sessionId()) != reservation || active.containsKey(reservation.terminalId())) {
             return false;
         }
 
         active.put(reservation.terminalId(), new Registration(reservation, channel));
+        return true;
+    }
+
+    /**
+     * 开始停止接收终端，并取得当前活动登记的不可变快照。
+     *
+     * <p>设置停止标记和取得快照在同一把锁内完成，避免快照生成后
+     * 又登记新通道。实际通道关闭由调用方在锁外执行。</p>
+     *
+     * <p>不提前清空登记；关闭成功后仍通过 remove 移除。
+     * 重复调用返回尚未移除的活动登记，允许再次尝试失败的清理。</p>
+     *
+     * @return 当前活动登记的不可变快照，不包含尚未完成打开的预留
+     */
+    synchronized List<Registration> beginShutdown() {
+        stopping = true;
+        return List.copyOf(active.values());
+    }
+
+    /**
+     * 停止接收终端后，有界等待尚未登记的打开预留全部释放。
+     *
+     * <p>活动登记同时存在于 reservations 和 active 中，
+     * 两者数量之差表示仍未完成登记或补偿清理的打开操作。</p>
+     *
+     * <p>等待会释放当前监视器，使打开线程能够进入 release。
+     * 唤醒后重新检查条件，不能把收到通知直接当作清理完成。</p>
+     *
+     * @param timeoutNanos 剩余等待预算，非正数表示预算已经耗尽
+     * @return 打开预留全部释放时为 true；仍有预留且预算耗尽时为 false
+     * @throws IllegalStateException 尚未调用 beginShutdown 时抛出
+     * @throws InterruptedException  等待被中断时传播，由调用方处理清理与标记
+     */
+    synchronized boolean awaitOpenings(long timeoutNanos) throws InterruptedException {
+        if (!stopping) {
+            throw new IllegalStateException("Terminal registry must begin shutdown before waiting");
+        }
+        long started = System.nanoTime();
+        long remaining = timeoutNanos;
+
+        while (reservations.size() > active.size()) {
+            if (remaining <= 0) {
+                return false;
+            }
+            TimeUnit.NANOSECONDS.timedWait(this, remaining);
+            remaining = timeoutNanos - (System.nanoTime() - started);
+        }
+
         return true;
     }
 
@@ -116,11 +174,14 @@ final class SshTerminalRegistry {
     }
 
     /**
-     * 在候选通道已回收后释放失败的打开占位，不能释放活动终端。
+     * 在候选通道已回收后释放失败的打开预留。
+     *
+     * <p>不能释放活动终端。实际释放后唤醒停止等待方，
+     * 等待方仍须重新检查是否还有其他打开操作。</p>
      *
      * @param reservation 本次 reserve 返回的原对象
      * @return 是否实际释放；迟到、重复或已经登记时为 false
-     * @throws NullPointerException 当占位为空时抛出
+     * @throws NullPointerException 当预留为空时抛出
      */
     synchronized boolean release(Reservation reservation) {
         Objects.requireNonNull(reservation, "Terminal reservation must not be null");
@@ -128,6 +189,8 @@ final class SshTerminalRegistry {
             return false;
         }
         reservations.remove(reservation.sessionId());
+        // 责通知“状态发生变化”。等待方使用 while 再检查全部预留，避免一个打开操作结束，就误认为其他操作也已完成。
+        notifyAll();
         return true;
     }
 

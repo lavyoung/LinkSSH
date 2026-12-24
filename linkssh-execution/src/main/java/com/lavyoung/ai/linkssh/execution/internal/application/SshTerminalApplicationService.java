@@ -19,7 +19,7 @@ import java.util.function.Predicate;
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
  * @version 0.1.0
  */
-public final class SshTerminalApplicationService implements SshTerminalManagement {
+public final class SshTerminalApplicationService implements SshTerminalManagement, AutoCloseable {
 
     /**
      * 查询带调用者归属约束的父 SSH 连接。
@@ -46,8 +46,8 @@ public final class SshTerminalApplicationService implements SshTerminalManagemen
      *
      * @param sessions       父连接公开管理门面
      * @param terminals      内部终端通道端口
-     * @param capacity       打开中与活动终端共同占用的容量，范围 1 至 1024
-     * @param cleanupTimeout 补偿清理的正数等待预算
+     * @param capacity       打开中与活动终端共同占用的容量，范围为 1 至 1024
+     * @param cleanupTimeout 正数清理预算，必须能够表示为纳秒
      * @throws NullPointerException     当依赖或预算为空时抛出
      * @throws IllegalArgumentException 当容量或预算非法时抛出
      */
@@ -56,7 +56,8 @@ public final class SshTerminalApplicationService implements SshTerminalManagemen
         this.sessions = Objects.requireNonNull(sessions, "SSH session management must not be null");
         this.terminals = Objects.requireNonNull(terminals, "SSH terminal port must not be null");
         this.registry = new SshTerminalRegistry(capacity);
-        this.cleanupTimeout = DurationChecks.requirePositive(cleanupTimeout, "Terminal cleanup timeout");
+        DurationChecks.positiveNanos(cleanupTimeout, "Terminal cleanup timeout");
+        this.cleanupTimeout = cleanupTimeout;
     }
 
 
@@ -89,18 +90,16 @@ public final class SshTerminalApplicationService implements SshTerminalManagemen
 
         boolean available;
         try {
-            if (!registry.register(reservation, channel)) {
-                throw new IllegalStateException("Terminal reservation is no longer current");
-            }
-
-            // 打开通道等待期间，父 SSH 连接可能已经断开。
-            available = parentConnected(command);
+            // 停止期间拒绝登记；只有登记成功，才继续检查父连接。
+            available = registry.register(reservation, channel) && parentConnected(command);
         } catch (RuntimeException | Error failure) {
             closeAfterFailure(reservation, channel, failure);
             throw failure;
         }
 
         if (!available) {
+            // 先完成候选通道清理，再返回正常拒绝。
+            // 清理失败时异常继续传播，不伪报资源已释放。
             closeResource(reservation, channel, cleanupTimeout);
             return OpenRejection.SESSION_NOT_AVAILABLE;
         }
@@ -153,6 +152,111 @@ public final class SshTerminalApplicationService implements SshTerminalManagemen
             SshTerminalRegistry.Registration registration = found.orElseThrow();
             closeResource(registration.reservation(), registration.channel(), timeout);
         }
+    }
+
+    /**
+     * 停止接收新终端，关闭活动通道并等待打开操作收尾。
+     *
+     * <p>通道关闭和打开操作收尾共享一次清理预算。
+     * 一项关闭失败后继续清理其他资源，失败登记不提前移除。</p>
+     *
+     * <p>中断后继续执行预算内的必要清理，退出时恢复标记。
+     * 严重错误优先传播，其他故障通过 suppressed 保留。</p>
+     *
+     * <p>等待超时会报告失败，不表示候选资源已经全部释放。
+     * 本方法不关闭父 SSH 连接，也不能强制打断同步关闭调用。</p>
+     *
+     * @throws InterruptedException 清理被中断且没有其他主故障时抛出
+     * @throws RuntimeException     清理失败或打开操作未及时收尾时抛出
+     */
+    @Override
+    public void close() throws InterruptedException {
+        long budget = DurationChecks.positiveNanos(cleanupTimeout, "Terminal shutdown timeout");
+        long started = System.nanoTime();
+        Throwable failure = null;
+        boolean interrupted = Thread.interrupted();
+
+        try {
+            for (SshTerminalRegistry.Registration registration : registry.beginShutdown()) {
+                interrupted |= Thread.interrupted();
+                long remaining = budget - (System.nanoTime() - started);
+                Duration timeout = Duration.ofNanos(Math.max(1L, remaining));
+
+                try {
+                    closeResource(registration.reservation(), registration.channel(), timeout);
+                } catch (InterruptedException | RuntimeException | Error caught) {
+                    if (caught instanceof InterruptedException) {
+                        interrupted = true;
+                    }
+                    failure = mergeShutdownFailure(failure, caught);
+                }
+            }
+
+            // 使用同一次剩余预算，等待打开路径完成候选通道补偿。
+            while (true) {
+                interrupted |= Thread.interrupted();
+                long remaining = budget - (System.nanoTime() - started);
+
+                try {
+                    if (!registry.awaitOpenings(remaining)) {
+                        failure = mergeShutdownFailure(failure,
+                            new IllegalStateException("Terminal opening operations did not finish" + " within shutdown budget"));
+                    }
+                    break;
+                } catch (InterruptedException caught) {
+                    interrupted = true;
+                    failure = mergeShutdownFailure(failure, caught);
+                    // 中断不重新分配预算，下一轮继续按剩余时间等待。
+                } catch (RuntimeException | Error caught) {
+                    failure = mergeShutdownFailure(failure, caught);
+                    break;
+                }
+            }
+        } finally {
+            interrupted |= Thread.interrupted();
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        if (failure instanceof Error error) {
+            throw error;
+        }
+        if (failure instanceof InterruptedException interruption) {
+            throw interruption;
+        }
+        if (failure instanceof RuntimeException runtimeFailure) {
+            throw runtimeFailure;
+        }
+        if (interrupted) {
+            throw new InterruptedException("Terminal shutdown was interrupted");
+        }
+    }
+
+    /**
+     * 合并批量关闭与打开收尾阶段的故障。
+     *
+     * <p>优先保留严重错误作为主故障，其余情况下保留首个故障。
+     * 同一异常对象不重复附加，避免自抑制。</p>
+     *
+     * @param existing 已有主故障；尚无故障时为空
+     * @param incoming 本次捕获的非空故障
+     * @return 后续继续传播的主故障
+     */
+    private static Throwable mergeShutdownFailure(
+        Throwable existing, Throwable incoming) {
+        if (existing == null) {
+            return incoming;
+        }
+        if (existing == incoming) {
+            return existing;
+        }
+        if (incoming instanceof Error && !(existing instanceof Error)) {
+            incoming.addSuppressed(existing);
+            return incoming;
+        }
+        existing.addSuppressed(incoming);
+        return existing;
     }
 
     /**
@@ -231,7 +335,6 @@ public final class SshTerminalApplicationService implements SshTerminalManagemen
             }
         }
     }
-
 
     /**
      * 借用内部通道执行一次操作，允许传播中断。

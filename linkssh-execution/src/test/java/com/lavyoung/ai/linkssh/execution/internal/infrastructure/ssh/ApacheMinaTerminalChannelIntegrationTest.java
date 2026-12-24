@@ -2,6 +2,7 @@ package com.lavyoung.ai.linkssh.execution.internal.infrastructure.ssh;
 
 import com.lavyoung.ai.linkssh.execution.*;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.PasswordCredentialMaterial;
+import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshTerminalPort;
 import com.lavyoung.ai.linkssh.host.CredentialReference;
 import com.lavyoung.ai.linkssh.host.HostId;
 import com.lavyoung.ai.linkssh.host.SshConnectionTarget;
@@ -53,7 +54,7 @@ class ApacheMinaTerminalChannelIntegrationTest {
     private SshServer server;
     private ApacheMinaSshSessionAdapter sessions;
     private SshSessionId sessionId;
-    private ApacheMinaTerminalChannel terminal;
+    private SshTerminalPort.Channel terminal;
     private final BlockingQueue<EchoShell> shells = new LinkedBlockingQueue<>();
 
     @BeforeEach
@@ -100,8 +101,9 @@ class ApacheMinaTerminalChannelIntegrationTest {
 
     @Test
     void shouldRoundTripBytesResizeAndReuseParentAfterClosingOnlyTerminal() throws Exception {
-        ChannelShell raw = sessions.openShell(sessionId, new SshTerminalSize(100, 30), WAIT).orElseThrow();
-        terminal = new ApacheMinaTerminalChannel(raw, 128, WAIT);
+        SshTerminalPort port = new ApacheMinaTerminalAdapter(sessions, 128, WAIT);
+        assertTrue(port.open(SshSessionId.newId(), new SshTerminalSize(100, 30), WAIT).isEmpty());
+        terminal = port.open(sessionId, new SshTerminalSize(100, 30), WAIT).orElseThrow();
         EchoShell shell = awaitShell();
         assertEquals("100", shell.environment.getEnv().get(Environment.ENV_COLUMNS));
         assertEquals("30", shell.environment.getEnv().get(Environment.ENV_LINES));
@@ -122,8 +124,7 @@ class ApacheMinaTerminalChannelIntegrationTest {
         assertTrue(shell.destroyed.await(5, TimeUnit.SECONDS));
         assertNull(shell.failure.get());
         assertEquals(Optional.of(SshSessionStatus.CONNECTED), sessions.findStatus(sessionId));
-        ChannelShell reopened = sessions.openShell(sessionId, new SshTerminalSize(80, 24), WAIT).orElseThrow();
-        terminal = new ApacheMinaTerminalChannel(reopened, 128, WAIT);
+        terminal = port.open(sessionId, new SshTerminalSize(80, 24), WAIT).orElseThrow();
         awaitShell();
     }
 
@@ -167,7 +168,7 @@ class ApacheMinaTerminalChannelIntegrationTest {
         assertEquals(Optional.of(SshSessionStatus.CONNECTED), sessions.findStatus(sessionId));
     }
 
-    private static void assertBytes(ApacheMinaTerminalChannel terminal, byte[] expected) throws Exception {
+    private static void assertBytes(SshTerminalPort.Channel terminal, byte[] expected) throws Exception {
         byte[] actual = new byte[expected.length];
         int received = 0;
         try {

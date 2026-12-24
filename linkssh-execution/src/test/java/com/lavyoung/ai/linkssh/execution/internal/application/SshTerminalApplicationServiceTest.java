@@ -94,6 +94,29 @@ class SshTerminalApplicationServiceTest {
     }
 
     @Test
+    void shouldCloseCandidateBeforeRejectingParentDisconnectedDuringOpening() throws Exception {
+        prepareOpening();
+        when(sessions.findStatus(caller, sessionId))
+            .thenReturn(Optional.of(SshSessionStatus.CONNECTED), Optional.empty());
+        assertEquals(SshTerminalManagement.OpenRejection.SESSION_NOT_AVAILABLE, service.open(command()));
+        verify(channel).close(cleanupTimeout);
+        service.close();
+        verify(channel, times(1)).close(any(Duration.class));
+    }
+
+    @Test
+    void shouldPropagateCleanupFailureDuringRejectionAndKeepRegisteredChannelForRetry() throws Exception {
+        prepareOpening();
+        when(sessions.findStatus(caller, sessionId))
+            .thenReturn(Optional.of(SshSessionStatus.CONNECTED), Optional.empty());
+        IllegalStateException original = new IllegalStateException("Synthetic rejection cleanup failure");
+        doThrow(original).doNothing().when(channel).close(any(Duration.class));
+        assertSame(original, assertThrows(IllegalStateException.class, () -> service.open(command())));
+        service.close();
+        verify(channel, times(2)).close(any(Duration.class));
+    }
+
+    @Test
     void shouldKeepRegistrationOnCloseFailureAndReleaseOnlyAfterSuccessfulRetry() throws Exception {
         prepareOpening();
         SshTerminalManagement.Opened opened = open();

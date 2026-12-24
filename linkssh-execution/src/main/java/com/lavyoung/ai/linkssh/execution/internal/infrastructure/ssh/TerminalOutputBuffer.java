@@ -76,14 +76,27 @@ final class TerminalOutputBuffer implements AutoCloseable {
     /**
      * 创建固定容量缓冲。
      *
-     * @param capacity 单终端字节容量，范围 1 至 1048576
+     * @param capacity 单终端字节容量，范围为 1 至 1048576
      * @throws IllegalArgumentException 当容量超出范围时抛出
      */
     TerminalOutputBuffer(int capacity) {
+        this.bytes = new byte[requireCapacity(capacity)];
+    }
+
+    /**
+     * 校验单终端输出缓冲容量，供同包适配器提前检查配置。
+     *
+     * <p>只校验数值，不分配缓冲，也不打开网络资源。</p>
+     *
+     * @param capacity 待校验的字节容量
+     * @return 校验通过的原容量
+     * @throws IllegalArgumentException 当容量不在 1 字节至 1 MiB 范围内时抛出
+     */
+    static int requireCapacity(int capacity) {
         if (capacity < 1 || capacity > 1024 * 1024) {
             throw new IllegalArgumentException("Terminal output capacity must be between 1 byte and 1 MiB");
         }
-        this.bytes = new byte[capacity];
+        return capacity;
     }
 
     /**
