@@ -48,6 +48,13 @@ final class ApacheMinaTerminalChannel implements SshTerminalPort.Channel {
      */
     private final ReentrantLock resizing = new ReentrantLock();
     /**
+     * 保证同一终端一次只有一个线程执行资源清理。
+     *
+     * <p>等待此锁的时间计入当前关闭调用的预算；
+     * 与尺寸锁分离，不持有应用层注册表锁。</p>
+     */
+    private final ReentrantLock cleanupLock = new ReentrantLock();
+    /**
      * 关闭开始后拒绝新的尺寸请求，清理失败时仍允许再次 close。
      */
     private volatile boolean closing;
@@ -153,58 +160,90 @@ final class ApacheMinaTerminalChannel implements SshTerminalPort.Channel {
     }
 
     /**
-     * 关闭 Shell、输出和输入任务，所有等待共享本次剩余预算。
+     * 串行关闭 Shell、输出和输入任务。
      *
-     * <p>一项清理失败仍尝试其他资源。中断不能跳过必要清理，最终恢复
-     * 中断标记并传播；其余清理故障通过 suppressed 保留。允许再次调用。
-     * 预算不能强制打断 SDK 或本地流的同步 close 调用。</p>
+     * <p>等待清理锁与各项资源清理共享本次预算。一项清理失败后，
+     * 仍尝试其他资源。失败后允许再次调用。</p>
+     *
+     * <p>中断不能直接跳过必要清理；等待锁期间记录中断，
+     * 预算允许时继续尝试，退出时恢复标记。</p>
+     *
+     * <p>预算不能强制打断 SDK 或本地流的同步 close 调用。
+     * 竞争调用等待锁超时，不并发强制释放另一线程正在清理的资源。</p>
      *
      * @param timeout 正数关闭等待预算
-     * @throws InterruptedException 关闭前或清理期间被中断时抛出
-     * @throws RuntimeException     参数非法或资源清理失败时保留原因
+     * @throws InterruptedException 清理或锁等待被中断时传播
+     * @throws RuntimeException     参数非法、锁等待超时或资源清理失败时抛出
      */
     @Override
     public void close(Duration timeout) throws InterruptedException {
         long budget = DurationChecks.positiveNanos(timeout, "Terminal channel close timeout");
         long started = System.nanoTime();
+        boolean interrupted = Thread.interrupted();
+        boolean acquired = false;
         closing = true;
 
-        List<Throwable> failures = new ArrayList<>();
-        if (Thread.interrupted()) {
-            failures.add(new InterruptedException("Terminal closing was interrupted"));
-        }
-
-        CloseFuture closed = null;
         try {
-            closed = TerminalShellClose.begin(channel);
-        } catch (RuntimeException | Error e) {
-            failures.add(e);
-        }
+            while (!acquired) {
+                long remaining = budget - (System.nanoTime() - started);
+                try {
+                    acquired = cleanupLock.tryLock(Math.max(0, remaining), TimeUnit.NANOSECONDS);
+                    if (!acquired) {
+                        throw new UncheckedIOException(new SocketTimeoutException("Terminal cleanup lock wait timed out"));
+                    }
+                } catch (InterruptedException failure) {
+                    interrupted = true;
+                    if (budget - (System.nanoTime() - started) <= 0) {
+                        throw failure;
+                    }
+                }
+            }
 
-        try {
-            output.close(remainingTimeout(budget, started));
-        } catch (IOException | InterruptedException | RuntimeException | Error failure) {
-            failures.add(failure);
-        }
+            List<Throwable> failures = new ArrayList<>();
+            if (interrupted) {
+                failures.add(new InterruptedException(
+                    "Terminal closing was interrupted"));
+            }
 
-        try {
-            input.close(remainingTimeout(budget, started));
-        } catch (IOException | InterruptedException | RuntimeException | Error failure) {
-            failures.add(failure);
-        }
+            CloseFuture closed = null;
+            try {
+                closed = TerminalShellClose.begin(channel);
+            } catch (RuntimeException | Error failure) {
+                failures.add(failure);
+            }
 
-        try {
-            long remaining = budget - (System.nanoTime() - started);
-            TerminalShellClose.awaitOrForce(channel, closed, remaining);
-        } catch (IOException | RuntimeException | Error failure) {
-            failures.add(failure);
-        }
+            try {
+                output.close(remainingTimeout(budget, started));
+            } catch (IOException | InterruptedException | RuntimeException | Error failure) {
+                failures.add(failure);
+            }
 
-        if (Thread.currentThread().isInterrupted()) {
-            failures.add(new InterruptedException("Terminal closing was interrupted"));
-        }
+            try {
+                input.close(remainingTimeout(budget, started));
+            } catch (IOException | InterruptedException | RuntimeException | Error failure) {
+                failures.add(failure);
+            }
 
-        rethrowCloseFailures(failures);
+            try {
+                long remaining = budget - (System.nanoTime() - started);
+                TerminalShellClose.awaitOrForce(channel, closed, remaining);
+            } catch (IOException | RuntimeException | Error failure) {
+                failures.add(failure);
+            }
+
+            if (Thread.currentThread().isInterrupted()) {
+                failures.add(new InterruptedException("Terminal closing was interrupted"));
+            }
+
+            rethrowCloseFailures(failures);
+        } finally {
+            if (acquired) {
+                cleanupLock.unlock();
+            }
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
     }
 
     /**

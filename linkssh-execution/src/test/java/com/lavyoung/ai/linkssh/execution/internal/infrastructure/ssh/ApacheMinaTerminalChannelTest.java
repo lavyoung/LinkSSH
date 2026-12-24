@@ -13,6 +13,8 @@ import java.io.*;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -87,6 +89,98 @@ class ApacheMinaTerminalChannelTest {
             assertEquals(SshTerminalManagement.WriteResult.TERMINAL_NOT_AVAILABLE, terminal.write(input, WAIT));
         }
         assertEquals(SshTerminalManagement.ReadState.TERMINAL_NOT_AVAILABLE, terminal.read(0, 8, WAIT));
+    }
+
+    @Test
+    void shouldTimeoutCompetingCloseWithoutEnteringAnotherCleanupFlow() throws Exception {
+        ChannelPipedInputStream source = pipe();
+        ChannelShell shell = shell(source, new ByteArrayOutputStream());
+        CloseFuture closed = mock(CloseFuture.class);
+        when(closed.isClosed()).thenReturn(true);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            entered.countDown();
+            release.await();
+            return closed;
+        }).when(shell).close(false);
+        ApacheMinaTerminalChannel terminal = new ApacheMinaTerminalChannel(shell, 8, WAIT);
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> first = executor.submit(() -> {
+                terminal.close(WAIT);
+                return null;
+            });
+            try {
+                assertTrue(entered.await(3, TimeUnit.SECONDS));
+                Future<?> second = executor.submit(() -> {
+                    terminal.close(Duration.ofMillis(30));
+                    return null;
+                });
+                ExecutionException failure = assertThrows(ExecutionException.class,
+                    () -> second.get(1, TimeUnit.SECONDS));
+                UncheckedIOException timeout = assertInstanceOf(UncheckedIOException.class, failure.getCause());
+                assertInstanceOf(java.net.SocketTimeoutException.class, timeout.getCause());
+                verify(shell, times(1)).close(false);
+                verify(shell, never()).close(true);
+                assertTrue(source.isOpen(), "Competing cleanup must not release the first cleanup's resources");
+            } finally {
+                release.countDown();
+                first.get(3, TimeUnit.SECONDS);
+            }
+        }
+        assertFalse(source.isOpen());
+        terminal.close(WAIT);
+    }
+
+    @Test
+    void shouldFinishSerializedCleanupAndRestoreInterruptionReceivedWhileWaitingForLock() throws Exception {
+        ChannelPipedInputStream source = pipe();
+        ChannelShell shell = shell(source, new ByteArrayOutputStream());
+        CloseFuture closed = mock(CloseFuture.class);
+        when(closed.isClosed()).thenReturn(true);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger attempts = new AtomicInteger();
+        AtomicReference<Thread> waiting = new AtomicReference<>();
+        doAnswer(invocation -> {
+            if (attempts.incrementAndGet() == 1) {
+                entered.countDown();
+                release.await();
+            }
+            return closed;
+        }).when(shell).close(false);
+        ApacheMinaTerminalChannel terminal = new ApacheMinaTerminalChannel(shell, 8, WAIT);
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> first = executor.submit(() -> {
+                terminal.close(WAIT);
+                return null;
+            });
+            try {
+                assertTrue(entered.await(3, TimeUnit.SECONDS));
+                Future<Boolean> second = executor.submit(() -> {
+                    waiting.set(Thread.currentThread());
+                    assertThrows(InterruptedException.class, () -> terminal.close(WAIT));
+                    return Thread.currentThread().isInterrupted();
+                });
+                long started = System.nanoTime();
+                while (waiting.get() == null || waiting.get().getState() != Thread.State.TIMED_WAITING) {
+                    if (System.nanoTime() - started >= WAIT.toNanos()) {
+                        fail("Competing close did not enter timed lock waiting");
+                    }
+                    Thread.sleep(1);
+                }
+                assertEquals(1, attempts.get());
+                waiting.get().interrupt();
+                release.countDown();
+                first.get(3, TimeUnit.SECONDS);
+                assertTrue(second.get(3, TimeUnit.SECONDS));
+                assertEquals(2, attempts.get());
+                assertFalse(source.isOpen());
+            } finally {
+                release.countDown();
+            }
+        }
+        terminal.close(WAIT);
     }
 
     @Test
