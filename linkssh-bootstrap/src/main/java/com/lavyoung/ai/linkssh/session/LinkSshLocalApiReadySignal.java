@@ -25,7 +25,7 @@ import static com.lavyoung.ai.linkssh.session.LocalApiProtocol.READY_VERSION;
  * @since 0.1.0
  */
 @Component
-@Profile("local-windows")
+@Profile("desktop-local")
 final class LinkSshLocalApiReadySignal implements ApplicationListener<ApplicationReadyEvent> {
 
     /**

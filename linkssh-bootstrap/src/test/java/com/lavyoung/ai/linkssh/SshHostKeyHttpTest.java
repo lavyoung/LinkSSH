@@ -342,7 +342,7 @@ class SshHostKeyHttpTest {
     }
 
     @Test
-    void shouldNotRegisterConfirmationRouteWithoutLocalWindowsProfile() throws Exception {
+    void shouldNotRegisterConfirmationRouteWithoutDesktopLocalProfile() throws Exception {
         try (var inactive = createContext(false)) {
             MockMvcBuilders.webAppContextSetup(inactive).build()
                 .perform(post(path()).contentType(MediaType.APPLICATION_JSON).content(body()))
@@ -387,7 +387,7 @@ class SshHostKeyHttpTest {
         var result = new AnnotationConfigWebApplicationContext();
         result.setServletContext(new MockServletContext());
         if (active) {
-            result.getEnvironment().setActiveProfiles("local-windows");
+            result.getEnvironment().setActiveProfiles("desktop-local");
         }
         result.register(HttpTestConfiguration.class,
             com.lavyoung.ai.linkssh.interfaces.internal.rest.support.ProblemHttpConfiguration.class,

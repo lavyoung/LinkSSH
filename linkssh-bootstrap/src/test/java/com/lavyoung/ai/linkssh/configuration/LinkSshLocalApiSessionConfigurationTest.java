@@ -29,7 +29,7 @@ import static org.mockito.Mockito.times;
 class LinkSshLocalApiSessionConfigurationTest {
 
     @Test
-    void shouldNotCreateStartupResourcesWithoutLocalWindowsProfile() {
+    void shouldNotCreateStartupResourcesWithoutDesktopLocalProfile() {
         try (var context = new AnnotationConfigApplicationContext(LinkSshLocalApiSessionConfiguration.class)) {
             assertTrue(context.getBeansOfType(LinkSshLocalApiSession.class).isEmpty());
             assertFalse(context.containsBean("linkSshLocalApiSessionInput"));
@@ -146,7 +146,7 @@ class LinkSshLocalApiSessionConfigurationTest {
 
     private static AnnotationConfigApplicationContext context(TrackingInput input) {
         var context = new AnnotationConfigApplicationContext();
-        context.getEnvironment().setActiveProfiles("local-windows");
+        context.getEnvironment().setActiveProfiles("desktop-local");
         context.registerBean(TrackingInput.class, () -> input,
                 definition -> definition.setDestroyMethodName(""));
         context.register(TestInputConfiguration.class);

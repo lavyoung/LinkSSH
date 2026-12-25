@@ -25,7 +25,7 @@ class SshSessionBootConfigurationTest {
     @Test
     void shouldResolveBundledApplicationPropertiesWithActualBootConversion() {
         try (var context = new SpringApplicationBuilder(SessionOnlyConfiguration.class)
-            .web(WebApplicationType.NONE).profiles("local-windows").registerShutdownHook(false)
+            .web(WebApplicationType.NONE).profiles("desktop-local").registerShutdownHook(false)
             .run("--spring.main.banner-mode=off", "--logging.level.root=WARN")) {
             // 使用真实 application.yml 中的 32 与 5s，避免只验证测试自设的 ISO 格式。
             assertEquals(32, context.getEnvironment().getProperty("linkssh.ssh.max-sessions", Integer.class));

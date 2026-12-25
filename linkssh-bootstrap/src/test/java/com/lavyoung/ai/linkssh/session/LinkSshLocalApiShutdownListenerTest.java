@@ -215,7 +215,7 @@ class LinkSshLocalApiShutdownListenerTest {
     }
 
     @Test
-    void shouldNotRegisterListenerOutsideLocalWindowsProfile() {
+    void shouldNotRegisterListenerOutsideDesktopLocalProfile() {
         try (var context = new AnnotationConfigApplicationContext(LinkSshLocalApiShutdownListener.class)) {
             assertTrue(context.getBeansOfType(LinkSshLocalApiShutdownListener.class).isEmpty());
         }
@@ -277,7 +277,7 @@ class LinkSshLocalApiShutdownListenerTest {
     @Test
     void shouldRequireInitializedSessionDependency() {
         try (var context = new AnnotationConfigApplicationContext()) {
-            context.getEnvironment().setActiveProfiles("local-windows");
+            context.getEnvironment().setActiveProfiles("desktop-local");
             context.registerBean("linkSshLocalApiSessionInput", InputStream.class, InputStream::nullInputStream);
             context.register(LinkSshLocalApiShutdownListener.class);
             assertThrows(BeanCreationException.class, context::refresh);
@@ -287,7 +287,7 @@ class LinkSshLocalApiShutdownListenerTest {
     }
 
     private static void registerLocalBeans(AnnotationConfigApplicationContext context, TrackingInput input) {
-        context.getEnvironment().setActiveProfiles("local-windows");
+        context.getEnvironment().setActiveProfiles("desktop-local");
         context.registerBean("linkSshLocalApiSessionInput", InputStream.class, () -> input,
                 definition -> definition.setDestroyMethodName("close"));
         context.registerBean(LinkSshLocalApiSession.class, () -> {

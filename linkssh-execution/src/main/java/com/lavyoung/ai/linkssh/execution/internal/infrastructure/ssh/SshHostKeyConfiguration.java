@@ -11,7 +11,7 @@ import org.springframework.context.annotation.Profile;
 /**
  * 装配服务器公钥探测与首次信任确认能力。
  *
- * <p>当前随 local-windows 运行配置启用。
+ * <p>当前随 desktop-local 运行配置启用。
  * 探测端口和应用门面均为 Spring 单例，共享各自的容量限制和确认记录。</p>
  *
  * <p>创建 Bean 时不连接服务器。
@@ -21,7 +21,7 @@ import org.springframework.context.annotation.Profile;
  * @since 0.1.0
  */
 @Configuration(proxyBeanMethods = false)
-@Profile("local-windows")
+@Profile("desktop-local")
 public class SshHostKeyConfiguration {
 
     /**

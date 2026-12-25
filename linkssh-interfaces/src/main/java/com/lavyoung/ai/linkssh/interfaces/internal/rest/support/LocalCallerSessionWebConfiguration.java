@@ -17,7 +17,7 @@ import java.util.List;
  * @since 0.1.0
  */
 @Configuration(proxyBeanMethods = false)
-@Profile("local-windows")
+@Profile("desktop-local")
 public class LocalCallerSessionWebConfiguration implements WebMvcConfigurer {
 
     /**

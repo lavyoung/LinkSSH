@@ -23,7 +23,7 @@ import java.util.Set;
  * @since 0.1.0
  */
 @Configuration(proxyBeanMethods = false)
-@Profile("local-windows")
+@Profile("desktop-local")
 public class LinkSshLocalApiHttpConfiguration {
 
     /**

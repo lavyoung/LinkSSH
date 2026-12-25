@@ -28,7 +28,7 @@ class LinkSshCredentialConfigurationTest {
     Path temporaryDirectory;
 
     @Test
-    void shouldNotCreateCredentialResourcesWithoutLocalWindowsProfile() {
+    void shouldNotCreateCredentialResourcesWithoutDesktopLocalProfile() {
         new ApplicationContextRunner().withUserConfiguration(LinkSshCredentialConfiguration.class)
                 .run(context -> {
                     assertThat(context).hasNotFailed();
@@ -78,7 +78,7 @@ class LinkSshCredentialConfigurationTest {
     private ApplicationContextRunner runner(Path directory) {
         return new ApplicationContextRunner()
                 .withUserConfiguration(LinkSshCredentialConfiguration.class)
-                .withPropertyValues("spring.profiles.active=local-windows",
+            .withPropertyValues("spring.profiles.active=desktop-local",
                         "linkssh.credentials.directory=" + directory);
     }
 }

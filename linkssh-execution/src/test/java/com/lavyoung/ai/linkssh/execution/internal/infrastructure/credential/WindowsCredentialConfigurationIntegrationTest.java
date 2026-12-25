@@ -2,6 +2,7 @@ package com.lavyoung.ai.linkssh.execution.internal.infrastructure.credential;
 
 import com.lavyoung.ai.linkssh.execution.SshCredentialManagement;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.PasswordCredentialMaterial;
+import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshCredentialMaterial;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshCredentialResolverPort;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshCredentialStorePort;
 import com.lavyoung.ai.linkssh.host.CredentialReference;
@@ -30,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * internal 类型。仅使用空的合成密码、临时目录和随机测试命名空间。</p>
  *
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
+ * @version 0.1.0
  * @since 0.1.0
  */
 @EnabledOnOs(OS.WINDOWS)
@@ -44,16 +46,18 @@ class WindowsCredentialConfigurationIntegrationTest {
         CredentialReference reference = new CredentialReference(UUID.randomUUID());
         Path directory = OwnerOnlyFileAccess.createDirectory(temporaryDirectory.resolve("credentials"));
         Path encryptedFile = directory.resolve(reference.value() + ".cred");
-        var cleanupKeys = new WindowsCredentialManagerKeyStore(namespace);
+        WindowsCredentialManagerKeyStore cleanupKeys = new WindowsCredentialManagerKeyStore(namespace);
 
         try {
-            try (var lock = ExclusiveDirectoryLock.acquire(directory);
-                 var context = context(lock.directory(), namespace)) {
-                var store = context.getBean(SshCredentialStorePort.class);
+            try (ExclusiveDirectoryLock lock = ExclusiveDirectoryLock.acquire(directory);
+                 AnnotationConfigApplicationContext context = context(lock.directory(), namespace)) {
+                SshCredentialStorePort store = context.getBean(SshCredentialStorePort.class);
+                assertInstanceOf(WindowsCredentialManagerKeyStore.class,
+                    context.getBean(CredentialEncryptionKeyStore.class));
                 assertSame(store, context.getBean(SshCredentialResolverPort.class));
                 assertEquals(1, context.getBeansOfType(SshCredentialStorePort.class).size());
                 assertEquals(1, context.getBeansOfType(SshCredentialManagement.class).size());
-                try (var material = new PasswordCredentialMaterial(new char[0])) {
+                try (PasswordCredentialMaterial material = new PasswordCredentialMaterial(new char[0])) {
                     store.store(reference, material);
                 }
                 assertTrue(Files.isRegularFile(encryptedFile));
@@ -66,10 +70,10 @@ class WindowsCredentialConfigurationIntegrationTest {
             }
 
             // 新容器、新适配器与重新取得的目录锁共同验证持久资源可再次装配。
-            try (var lock = ExclusiveDirectoryLock.acquire(directory);
-                 var context = context(lock.directory(), namespace)) {
-                var store = context.getBean(SshCredentialStorePort.class);
-                try (var restored = store.resolve(reference).orElseThrow()) {
+            try (ExclusiveDirectoryLock lock = ExclusiveDirectoryLock.acquire(directory);
+                 AnnotationConfigApplicationContext context = context(lock.directory(), namespace)) {
+                SshCredentialStorePort store = context.getBean(SshCredentialStorePort.class);
+                try (SshCredentialMaterial restored = store.resolve(reference).orElseThrow()) {
                     assertTrue(restored instanceof PasswordCredentialMaterial);
                     char[] actual = ((PasswordCredentialMaterial) restored).copyPassword();
                     try {
@@ -94,15 +98,15 @@ class WindowsCredentialConfigurationIntegrationTest {
     }
 
     private AnnotationConfigApplicationContext context(Path directory, String namespace) {
-        var context = new AnnotationConfigApplicationContext();
+        AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
         try {
-            context.getEnvironment().setActiveProfiles("local-windows");
+            context.getEnvironment().setActiveProfiles("desktop-local");
             context.getEnvironment().getPropertySources().addFirst(new MapPropertySource(
                 "test-credential-properties", Map.of("linkssh.credentials.namespace", namespace)
             ));
             context.registerBean("linkSshCredentialDirectory", Path.class, () -> directory);
             context.registerBean(HostManagement.class, () -> org.mockito.Mockito.mock(HostManagement.class));
-            context.register(WindowsCredentialConfiguration.class);
+            context.register(LocalCredentialConfiguration.class, PlatformCredentialConfiguration.class);
             context.refresh();
             return context;
         } catch (RuntimeException | Error failure) {

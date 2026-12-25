@@ -1,5 +1,8 @@
 # ADR-0010：通过构建选择一体桌面包或纯客户端包
 
+> 后续 Profile 装配约定见 ADR-0014：一体包启动 `desktop-local` 后端，纯客户端
+> 仍从编译阶段排除 Java 启动链路和资源。文中 local-windows 验收记录保留为历史。
+
 - 状态：Accepted
 - 日期：2026-12-17
 - 决策者：LinkSSH Maintainers

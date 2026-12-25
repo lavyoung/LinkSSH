@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 @Slf4j
 @Component
-@Profile("local-windows")
+@Profile("desktop-local")
 final class LinkSshLocalApiShutdownListener implements ApplicationListener<ApplicationReadyEvent> {
 
     /**

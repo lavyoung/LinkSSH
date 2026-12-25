@@ -88,7 +88,7 @@ impl LocalBackendProcess {
         command
             .arg("-jar")
             .arg(backend_jar)
-            .arg("--spring.profiles.active=local-windows")
+            .arg("--spring.profiles.active=desktop-local")
             .arg("--server.address=127.0.0.1")
             .arg("--server.port=0")
             .arg(storage_argument)

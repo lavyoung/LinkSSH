@@ -10,7 +10,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 
 /**
- * 为本地 Windows 凭据存储提供目录和生命周期资源。
+ * 为本地桌面凭据存储提供目录和生命周期资源。
  *
  * <p>本配置只提供中立的 Path Bean。Execution 的内部配置负责消费目录，
  * 并组合平台密钥存储与加密文件存储。</p>
@@ -19,7 +19,7 @@ import java.nio.file.Path;
  * @since 0.1.0
  */
 @Configuration(proxyBeanMethods = false)
-@Profile("local-windows")
+@Profile("desktop-local")
 public class LinkSshCredentialConfiguration {
 
     /**

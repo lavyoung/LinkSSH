@@ -59,7 +59,7 @@ class SshCredentialHttpTest {
         """.strip();
 
     private final WebApplicationContextRunner runner = new WebApplicationContextRunner()
-        .withPropertyValues("spring.profiles.active=local-windows")
+        .withPropertyValues("spring.profiles.active=desktop-local")
         .withInitializer(new ConfigDataApplicationContextInitializer())
         .withConfiguration(AutoConfigurations.of(JacksonAutoConfiguration.class,
             HttpMessageConvertersAutoConfiguration.class, WebMvcAutoConfiguration.class))
@@ -191,7 +191,7 @@ class SshCredentialHttpTest {
     }
 
     @Test
-    void shouldNotExposeTheRouteOutsideTheLocalWindowsProfile() {
+    void shouldNotExposeTheRouteOutsideTheDesktopLocalProfile() {
         runner.withPropertyValues("spring.profiles.active=remote-test").run(context -> {
             assertThat(context).hasNotFailed();
             MockMvcBuilders.webAppContextSetup(context.getSourceApplicationContext()).build()

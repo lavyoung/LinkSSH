@@ -40,7 +40,7 @@ import static org.mockito.Mockito.*;
 class LinkSshLocalApiHttpConfigurationTest {
 
     @Test
-    void shouldRemainInactiveOutsideLocalWindowsProfile() {
+    void shouldRemainInactiveOutsideDesktopLocalProfile() {
         try (var context = new AnnotationConfigApplicationContext(LinkSshLocalApiHttpConfiguration.class)) {
             assertTrue(context.getBeansOfType(FilterRegistrationBean.class).isEmpty());
             assertTrue(context.getBeansOfType(Filter.class).isEmpty());
@@ -208,8 +208,8 @@ class LinkSshLocalApiHttpConfigurationTest {
 
     private static AnnotationConfigApplicationContext packagedContext(LinkSshLocalApiSession session) throws IOException {
         var context = context(null, session);
-        var sources = new YamlPropertySourceLoader().load("local-windows",
-                new ClassPathResource("application-local-windows.yml"));
+        var sources = new YamlPropertySourceLoader().load("desktop-local",
+            new ClassPathResource("application-desktop-local.yml"));
         sources.forEach(source -> context.getEnvironment().getPropertySources().addLast(source));
         return context;
     }
@@ -230,7 +230,7 @@ class LinkSshLocalApiHttpConfigurationTest {
 
     private static AnnotationConfigApplicationContext context(String origins, LinkSshLocalApiSession session) {
         var context = new AnnotationConfigApplicationContext();
-        context.getEnvironment().setActiveProfiles("local-windows");
+        context.getEnvironment().setActiveProfiles("desktop-local");
         // 补齐 Boot 的严格占位符解析和逗号集合转换，避免轻量容器偏离真实装配。
         context.registerBean(PropertySourcesPlaceholderConfigurer.class, PropertySourcesPlaceholderConfigurer::new);
         context.getBeanFactory().setConversionService(new DefaultConversionService());

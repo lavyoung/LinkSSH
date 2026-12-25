@@ -56,7 +56,7 @@ GET /api/hosts 与 GET /api/hosts/{hostId}。Controller 仅调用 HostManagement
 测试通过，覆盖更新规范化、身份保留、非法请求保留原值和删除隔离。
 
 已实现 GET/DELETE /api/ssh-sessions/{sessionId}，仅调用 Execution 公开门面。
-GET 返回状态或 404，DELETE 幂等返回 204；与当前会话装配使用相同 local-windows
+GET 返回状态或 404，DELETE 幂等返回 204；与当前会话装配使用相同 desktop-local
 Profile。采用公开门面替身验证协议，不连接平台密钥链或真实 SSH。
 
 用户采用 request/response 分包：主机 DTO 位于 rest.host.request/response。
@@ -67,7 +67,7 @@ Profile。采用公开门面替身验证协议，不连接平台密钥链或真�
 由后端生成会话 ID。成功返回 201、状态响应和 Location，未知主机返回 404；
 既有失败分类通过安全 ProblemDetail 映射为 409/422/504/502/503/500，携带
 failure 与 sessionId，不暴露底层异常。网络和认证预算由 SshTimeoutProperties 管理，默认各十秒；Controller 继续保持
-local-windows Profile。会话 MVC 测试已扩展至 29 个，全部通过，包括连接到查询、
+desktop-local Profile。会话 MVC 测试已扩展至 29 个，全部通过，包括连接到查询、
 断开的协议链路、全部失败映射和无 Profile 时禁用。密码正文 HTTP 入口现已接入，前端对接尚未
 完成，不提前创建 SSE 或 WebSocket，也不提前实现远程模式装配。
 
@@ -115,13 +115,13 @@ linkssh-interfaces
 - 支持 zh-CN/en-US，默认中文；语言族及权重由共享 LocaleResolver 处理，禁用系统
   Locale 回退。UTF-8 资源在 i18n/problems*.properties；缺键使用安全通用文案。
   输出 application/problem+json、Content-Language，并合并 Vary: Accept-Language。
-- CallerSession 和本地专用 MVC 参数解析器复用已认证身份；local-windows 配置
+- CallerSession 和本地专用 MVC 参数解析器复用已认证身份；desktop-local 配置
   不假定远程主体也是 UUID。LocalApiAuthenticationAdvice 只映射专用认证拒绝；
   RequestProblemAdvice 只映射请求绑定与校验错误，不回显 rejectedValue。
 - 缺失主机及会话的 404 现在返回带稳定 code 的问题正文；成功响应保持原有契约。
   不捕获全部 IllegalArgumentException、NPE 或 RuntimeException 转为客户端错误。
 
-首次确认现有路由为 POST /api/hosts/{hostId}/host-key/confirm，仅 local-windows
+首次确认现有路由为 POST /api/hosts/{hostId}/host-key/confirm，仅 desktop-local
 启用，请求只有 confirmationId；成功 204，主机不存在 404，失效确认、目标变化
 或公钥冲突 409。由认证 Principal 绑定会话，不接受客户端身份或任意可信指纹。
 HTTP 回归使用真实本地认证过滤器和公开应用门面替身，不连接 SSH 或数据库。
@@ -148,7 +148,7 @@ REQUEST.BODY_TOO_LARGE，两种语言资源已配齐。该组件 13 项实际回
 无长度头、伪造长度、边界大小、秘密不回显及 I/O 原因保留；密码路由协议验收见下文。
 框架 JSON 严格输入规则在 Bootstrap 配置，实施与验证进度见 PROJECT_PLAN.md。
 
-已实现 POST /api/hosts/{hostId}/credential/password，仅 local-windows 启用。
+已实现 POST /api/hosts/{hostId}/credential/password，仅 desktop-local 启用。
 CallerSession 与路径参数先于正文解析，复用 SshCredentialManagement.configurePassword
 保存及关联凭据；成功 204，无主机 404，目标变化或已有凭据 409。响应不含密码或
 凭据引用，当前操作不覆盖已有凭据、不授予信任或建立 SSH 会话。临时密码副本由

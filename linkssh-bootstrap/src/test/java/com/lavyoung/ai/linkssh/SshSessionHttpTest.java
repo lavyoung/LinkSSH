@@ -244,7 +244,7 @@ class SshSessionHttpTest {
     }
 
     @Test
-    void shouldNotExposeSessionRoutesWithoutLocalWindowsProfile() throws Exception {
+    void shouldNotExposeSessionRoutesWithoutDesktopLocalProfile() throws Exception {
         try (var inactive = createContext(false)) {
             var inactiveMvc = MockMvcBuilders.webAppContextSetup(inactive).build();
             inactiveMvc.perform(get(path())).andExpect(status().isNotFound());
@@ -361,7 +361,7 @@ class SshSessionHttpTest {
         try {
             result.setServletContext(new MockServletContext());
             if (active) {
-                result.getEnvironment().setActiveProfiles("local-windows");
+                result.getEnvironment().setActiveProfiles("desktop-local");
             }
             result.register(HttpTestConfiguration.class,
                 com.lavyoung.ai.linkssh.interfaces.internal.rest.support.ProblemHttpConfiguration.class,

@@ -16,7 +16,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
  * 只处理当前主机探测公开技术异常，转换前记录一次脱敏诊断。
  */
 @RestControllerAdvice(assignableTypes = SshHostKeyController.class)
-@Profile("local-windows")
+@Profile("desktop-local")
 @RequiredArgsConstructor
 public class SshHostKeyProblemAdvice {
     private final HttpProblems httpProblems;

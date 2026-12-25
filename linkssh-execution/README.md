@@ -1,5 +1,11 @@
 # LinkSSH Execution
 
+> 本地桌面装配按 [ADR-0014](../docs/adr/0014-desktop-local-and-platform-assembly.md)
+> 统一使用 `desktop-local`。`LocalCredentialConfiguration` 组合通用文件存储和
+> 应用服务，`PlatformCredentialConfiguration` 集中选择原生 DEK Adapter。
+> Windows 继续使用原有 Credential Manager 实现；未支持的平台明确失败。
+> 这只是预留跨平台装配边界，尚未实现或验收 macOS Keychain。
+
 ## 模块职责
 
 `linkssh-execution` 负责 SSH 执行上下文，包括：
@@ -115,9 +121,9 @@ MINA 传输，Windows/macOS 共享配置；参考五百轮启停、十二项真�
 服务器同步显式选取 MINA；三十一项专项和全量 Maven 共 779 项通过，零失败/错误、
 三项平台跳过，报告未检出既有后台关闭异常栈。十份消费 POM 的 revision 已解析，
 后端 JAR 包含 sshd-mina 2.20.0 和 mina-core 2.0.31；macOS 实机与交付验收待完成。
-父连接断开、自然退出尾部有界保留及模块停止触发清理仍待端口接线。
-端口未实现前不提前注册 Bean。
-Shell/PTY 端口打开已写入，生命周期接线与 xterm.js 传输尚未完成，不代表已有命令交互能力。
+父连接断开回收、正常退出尾部消费及模块停止清理已完成接线和验证。
+终端端口及生命周期组件已实现，并通过后续 Spring 装配验证。
+Shell/PTY 端口及生命周期已装配，xterm.js 传输尚未实现，桌面尚不具备终端命令交互能力。
 
 用户已手写 `ApacheMinaTerminalAdapter` 的打开与失败补偿：复用已有会话适配器
 打开 Shell，由 `ApacheMinaTerminalChannel` 接管成功通道，构造失败复用
@@ -181,8 +187,24 @@ Shell 的实际 ClientSession，绑定失败回收整个终端，交付前检查
 断开及同标识重连回收旧终端，新连接仍可回显；正常 Shell 退出后尾部保留至确认。
 Execution 及依赖回归通过；全量 clean verify 共 868 项、零失败/错误、三项平台
 跳过，含十五项 ArchUnit 与两项 Modulith，十份消费 POM 无未解析 revision。
-父连接回收完成当前组件级验收。下一步为 Spring 生命周期装配与配置，尚未注册
-终端 Bean；以上测试通过不代表桌面终端输入输出链路已经接通。
+父连接回收及 Spring 生命周期装配已通过当前验收，终端 Bean 已注册；以上测试
+通过不代表桌面终端输入输出链路已经接通。
+
+用户已写入 `SshTerminalConfiguration`：沿用现有 desktop-local Profile，
+注册终端端口与具体类型的 SshTerminalApplicationService，显式指定 destroyMethod
+为 close。通过参数依赖保证终端应用服务先于 SSH 会话适配器销毁，后者再先于凭据
+解析器释放；不以配置类扫描顺序代替依赖关系。Bootstrap application.yml 提供
+linkssh.ssh.terminal 下的 max-terminals=32、output-buffer-bytes=65536 和
+timeouts.close=5s，关闭预算与父会话参数分开维护；32 个确认缓冲合计最多 2 MiB，
+不代表整个 SSH 子系统的总内存上限。二十二项装配专项已通过，包含配置启用范围、
+单例与依赖关系、容量及清理预算非法值、真实 YAML 的 Boot 时长转换，以及真实
+SSH 终端在 Spring 上下文关闭时先于父连接释放的验证。远程服务及 macOS 凭据
+适配的启用范围仍按各自部署计划处理，本步不增加部署模式切换。
+
+本轮 Execution 及依赖回归通过；全量 clean verify 共 880 项，零失败/错误、三项
+平台跳过，包含十五项 ArchUnit 与两项 Modulith，十份消费 POM 无未解析 revision。
+项目规划 F 后端交互终端完成当前验收；下一步为 G 的 WebSocket/HTTP 轮询比较与
+ADR，随后实现终端传输和 xterm.js 对接，第一章真实交互验收仍待完成。
 
 新增 `SshCredentialManagement` 提供密码保存和受控删除：由后端生成引用，复用既有
 加密存储，不返回秘密正文、不关联主机。调用方清理原数组，应用用例关闭内部
@@ -236,12 +258,12 @@ POSIX 条件跳过。
 跳过，17 项架构检查通过。测试使用 Host/Probe 替身，不代表真实登录全链路验收。
 
 `internal.infrastructure.ssh.SshHostKeyConfiguration` 已由用户完成，在
-`local-windows` Profile 下单例装配探测端口与信任门面。五个专项测试通过，验证
+`desktop-local` Profile 下单例装配探测端口与信任门面。五个专项测试通过，验证
 无需凭据解析器、Profile/依赖/单例、回环探测不认证和确认状态的容器生命周期。
 Host 使用公开门面替身；受保护 HTTP 和前端尚未接入。受影响 Reactor 测试通过，
 Execution 当前 240 项、两项条件跳过，Bootstrap 96 项通过。
 
-`SshSessionConfiguration` 在 `local-windows` Profile 下创建现有
+`SshSessionConfiguration` 在 `desktop-local` Profile 下创建现有
 `ApacheMinaSshSessionAdapter`，只注入 `SshCredentialResolverPort`，由 Spring
 调用 start/close。配置测试验证未启用时不装配、缺少解析器时启动失败、客户端先于
 可关闭解析器销毁，以及关闭容器后真实回环 SSH 会话释放、状态清空和拒绝新连接。

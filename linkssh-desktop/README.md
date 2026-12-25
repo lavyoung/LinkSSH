@@ -1,5 +1,10 @@
 # LinkSSH Desktop
 
+> 一体包启动 Java 后端统一指定 `desktop-local`，不再将 Windows 写入部署
+> Profile。Windows 原生进程选项仍限定在 `cfg(windows)`；凭据平台选择由后端
+> 基础设施负责。当前只验证 Windows，不包含 macOS Keychain 实现或跨平台
+> 制品验收。已有 ZIP/安装包不会自动更新，需通过受控打包入口重新生成。
+
 > ADR-0009 离线配置流程已接入：表单只要求名称、地址、端口和用户名，不要求用户
 > 填写凭据 UUID 或指纹。密码录入、首次信任、会话及删除交互已接入并通过代码回归，
 > 新配置须完成凭据与信任配置后才能登录；1-6 的正常页面主流程与隔离异常路径已验收，
@@ -228,7 +233,7 @@ npm run tauri -- dev --config src-tauri/tauri.bundled.conf.json
 ```
 
 该配置启用 bundled-backend，由 Tauri 启动 Java、发现环回随机端口并传递本地
-会话认证；不要手动启动 local-windows 后端绕过受控启动协议。默认共享配置不启用
+会话认证；不要手动启动 desktop-local 后端绕过受控启动协议。默认共享配置不启用
 本地后端，裸运行 tauri dev 会走纯客户端链路，需要已有的远程服务配置。开发窗口
 使用最新前端源码，旧便携包不会随源码自动更新；发布继续使用受控 package/portable 入口。
 

@@ -22,7 +22,7 @@ public final class LocalBackendFixture {
         }
         Path dataRoot = jar.getParent().resolve("应用 数据");
         boolean arguments = Arrays.equals(args, new String[] {
-                "--spring.profiles.active=local-windows", "--server.address=127.0.0.1", "--server.port=0",
+            "--spring.profiles.active=desktop-local", "--server.address=127.0.0.1", "--server.port=0",
                 "--linkssh.storage.directory=" + dataRoot.resolve("data"),
                 "--linkssh.credentials.directory=" + dataRoot.resolve("credentials")
         }) && Files.isDirectory(dataRoot);

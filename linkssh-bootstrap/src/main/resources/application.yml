@@ -5,11 +5,26 @@ linkssh:
     # 未设置时，使用当前用户目录下的 .linkssh/data。
     directory: ${LINKSSH_DATA_DIRECTORY:${user.home}/.linkssh/data}
   ssh:
-    # 正在连接和已连接共同占用额度，范围为 1 至 1024。
+    # 正在连接和已连接的 SSH 会话共同占用额度，范围为 1 至 1024。
     max-sessions: 32
+
     timeouts:
-      # 显式断开、失败补偿及自然断连清理共用的底层关闭预算。
+      # SSH 父会话的断开与失败补偿关闭预算。
       close: 5s
+
+    terminal:
+      # 打开中与已登记终端共同占用的数量上限，范围为 1 至 1024。
+      # 当前每个父 SSH 会话最多登记一个终端。
+      max-terminals: 32
+
+      # 每个终端保存未确认输出的缓冲容量，单位为字节。
+      # 65536 = 64 KiB；缓冲满时施加背压，不静默丢弃输出。
+      output-buffer-bytes: 65536
+
+      timeouts:
+        # 终端失败补偿、父连接关闭后的清理，以及服务停止清理预算。
+        # 与父 SSH 会话的关闭参数分开维护。
+        close: 5s
 
 spring:
   application:

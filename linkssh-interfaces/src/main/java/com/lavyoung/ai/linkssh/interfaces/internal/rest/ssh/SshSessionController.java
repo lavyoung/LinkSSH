@@ -25,7 +25,7 @@ import java.util.UUID;
 /**
  * 将 SSH 会话应用用例适配为 HTTP 接口。
  *
- * <p>当前与会话用例使用相同的 local-windows Profile。
+ * <p>当前与会话用例使用相同的 desktop-local Profile。
  * 只操作运行中的会话，不修改主机配置或凭据。</p>
  *
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
@@ -33,7 +33,7 @@ import java.util.UUID;
  */
 @RestController
 @RequestMapping("/api/ssh-sessions")
-@Profile("local-windows")
+@Profile("desktop-local")
 @RequiredArgsConstructor
 public class SshSessionController {
 

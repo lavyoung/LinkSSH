@@ -28,7 +28,7 @@ import java.util.UUID;
  */
 @RestController
 @RequestMapping("/api/hosts/{hostId}/host-key")
-@Profile("local-windows")
+@Profile("desktop-local")
 @RequiredArgsConstructor
 public class SshHostKeyController {
 

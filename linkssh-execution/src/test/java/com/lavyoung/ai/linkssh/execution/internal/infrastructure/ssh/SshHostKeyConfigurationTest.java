@@ -42,7 +42,7 @@ import static org.mockito.Mockito.*;
 class SshHostKeyConfigurationTest {
 
     @Test
-    void shouldRemainDisabledWithoutLocalWindowsProfile() {
+    void shouldRemainDisabledWithoutDesktopLocalProfile() {
         try (var context = new AnnotationConfigApplicationContext(SshHostKeyConfiguration.class)) {
             assertTrue(context.getBeansOfType(SshHostKeyProbePort.class).isEmpty());
             assertTrue(context.getBeansOfType(SshHostKeyManagement.class).isEmpty());
@@ -52,7 +52,7 @@ class SshHostKeyConfigurationTest {
     @Test
     void shouldFailAtStartupWithoutHostManagement() {
         try (var context = new AnnotationConfigApplicationContext()) {
-            context.getEnvironment().setActiveProfiles("local-windows");
+            context.getEnvironment().setActiveProfiles("desktop-local");
             context.register(SshHostKeyConfiguration.class);
             var failure = assertThrows(UnsatisfiedDependencyException.class, context::refresh);
             assertInstanceOf(NoSuchBeanDefinitionException.class, failure.getMostSpecificCause());
@@ -162,7 +162,7 @@ class SshHostKeyConfigurationTest {
 
     private static AnnotationConfigApplicationContext context(HostManagement hosts) {
         var context = new AnnotationConfigApplicationContext();
-        context.getEnvironment().setActiveProfiles("local-windows");
+        context.getEnvironment().setActiveProfiles("desktop-local");
         context.registerBean(HostManagement.class, () -> hosts);
         context.register(SshHostKeyConfiguration.class);
         try {
@@ -177,7 +177,7 @@ class SshHostKeyConfigurationTest {
     private static AnnotationConfigApplicationContext mockedTransportContext(
             HostManagement hosts, SshHostKeyProbePort port) {
         var context = new AnnotationConfigApplicationContext();
-        context.getEnvironment().setActiveProfiles("local-windows");
+        context.getEnvironment().setActiveProfiles("desktop-local");
         context.registerBean(HostManagement.class, () -> hosts);
         context.registerBean("testProbePort", SshHostKeyProbePort.class, () -> port,
                 definition -> definition.setPrimary(true));

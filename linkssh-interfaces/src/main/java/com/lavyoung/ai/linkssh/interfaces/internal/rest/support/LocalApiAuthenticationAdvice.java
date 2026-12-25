@@ -20,7 +20,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
  * @since 0.1.0
  */
 @RestControllerAdvice(basePackages = "com.lavyoung.ai.linkssh.interfaces.internal.rest")
-@Profile("local-windows")
+@Profile("desktop-local")
 @RequiredArgsConstructor
 public class LocalApiAuthenticationAdvice {
     private final HttpProblems httpProblems;

@@ -2,11 +2,10 @@ package com.lavyoung.ai.linkssh.execution.internal.infrastructure.ssh;
 
 import com.lavyoung.ai.linkssh.execution.*;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.PasswordCredentialMaterial;
+import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshCredentialResolverPort;
+import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshSessionPort;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshTerminalPort;
-import com.lavyoung.ai.linkssh.host.CredentialReference;
-import com.lavyoung.ai.linkssh.host.HostId;
-import com.lavyoung.ai.linkssh.host.SshConnectionTarget;
-import com.lavyoung.ai.linkssh.host.SshHostKeyFingerprint;
+import com.lavyoung.ai.linkssh.host.*;
 import org.apache.sshd.client.channel.ChannelShell;
 import org.apache.sshd.common.channel.ChannelPipedInputStream;
 import org.apache.sshd.common.config.keys.KeyUtils;
@@ -21,6 +20,10 @@ import org.apache.sshd.server.command.Command;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.config.DestructionAwareBeanPostProcessor;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.core.convert.support.DefaultConversionService;
+import org.springframework.core.env.MapPropertySource;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -30,15 +33,19 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * 通过已认证且校验主机密钥的真实回环连接验证终端组合链路。
@@ -99,6 +106,56 @@ class ApacheMinaTerminalChannelIntegrationTest {
                 if (server != null && server.isStarted()) server.stop(true);
             }
         }
+    }
+
+    @Test
+    void shouldCloseManagedTerminalBeforeDestroyingParentSessionAdapter() throws Exception {
+        UUID caller = UUID.randomUUID();
+        SshSessionId managedId = SshSessionId.newId();
+        AtomicReference<EchoShell> managedShell = new AtomicReference<>();
+        AtomicReference<SshSessionPort> managedPort = new AtomicReference<>();
+        AtomicBoolean terminalReleasedBeforeParent = new AtomicBoolean();
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            context.getEnvironment().setActiveProfiles("desktop-local");
+            DefaultConversionService conversions = new DefaultConversionService();
+            conversions.addConverter(String.class, Duration.class, Duration::parse);
+            context.getBeanFactory().setConversionService(conversions);
+            context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("managed-terminal", Map.of(
+                "linkssh.ssh.max-sessions", "32", "linkssh.ssh.timeouts.close", "PT5S",
+                "linkssh.ssh.terminal.max-terminals", "2", "linkssh.ssh.terminal.output-buffer-bytes", "128",
+                "linkssh.ssh.terminal.timeouts.close", "PT5S")));
+            HostManagement hosts = mock(HostManagement.class);
+            when(hosts.prepareConnection(target.hostId())).thenReturn(Optional.of(new HostManagement.Ready(target)));
+            context.registerBean(HostManagement.class, () -> hosts);
+            context.registerBean(SshCredentialResolverPort.class, () -> reference ->
+                Optional.of(new PasswordCredentialMaterial(TEST_PASSWORD.toCharArray())));
+            context.getBeanFactory().addBeanPostProcessor(new DestructionAwareBeanPostProcessor() {
+                @Override
+                public void postProcessBeforeDestruction(Object bean, String beanName) {
+                    if (!beanName.equals("sshSessionPort") || managedShell.get() == null) {
+                        return;
+                    }
+                    try {
+                        terminalReleasedBeforeParent.set(managedShell.get().destroyed.await(5, TimeUnit.SECONDS)
+                            && managedPort.get().findStatus(managedId).equals(Optional.of(SshSessionStatus.CONNECTED)));
+                    } catch (InterruptedException failure) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            });
+            context.register(SshSessionConfiguration.class, SshTerminalConfiguration.class);
+            context.refresh();
+            SshSessionManagement management = context.getBean(SshSessionManagement.class);
+            assertInstanceOf(SshConnectionResult.Connected.class, management.connect(
+                new SshSessionManagement.ConnectCommand(caller, managedId, target.hostId(), WAIT, WAIT)).orElseThrow());
+            managedPort.set(context.getBean(SshSessionPort.class));
+            SshTerminalManagement terminals = context.getBean(SshTerminalManagement.class);
+            assertInstanceOf(SshTerminalManagement.Opened.class, terminals.open(
+                new SshTerminalManagement.OpenCommand(caller, managedId, new SshTerminalSize(80, 24), WAIT)));
+            managedShell.set(awaitShell());
+        }
+        assertTrue(terminalReleasedBeforeParent.get(), "Terminal must release remote Shell while parent is still connected");
+        assertTrue(managedPort.get().findStatus(managedId).isEmpty());
     }
 
     @Test

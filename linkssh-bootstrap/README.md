@@ -1,5 +1,10 @@
 # LinkSSH Bootstrap
 
+> 本地桌面运行配置为 `desktop-local`，资源为 `application-desktop-local.yml`
+> 和 `logback-desktop-local.xml`。旧 `local-windows` 名称不再作为启动入口。
+> Bootstrap 继续提供受限凭据目录及生命周期；Execution 内部自行组合平台
+> DEK Adapter 和通用文件存储，跨模块不引用内部类型，详见 ADR-0014。
+
 ## 模块职责
 
 `linkssh-bootstrap` 是 LinkSSH 后端应用的组合根，负责：
@@ -79,7 +84,7 @@ Bootstrap 按技术职责组织：`configuration` 放数据源和凭据配置，
 - 测试必须覆盖该配置，不得向用户实际数据目录写入测试数据库
 - SQLite 外键校验、忙等待超时和 WAL 模式由组合根统一启用
 
-接入凭据录入和主机信任 HTTP 前，先按 ADR-0005 在 `application-local-windows.yml`
+接入凭据录入和主机信任 HTTP 前，先按 ADR-0005 在 `application-desktop-local.yml`
 收紧 `server.address` 为 `127.0.0.1`，源配置、重新打包及实际环回监听已完成核验。
 开发端口继续沿用通用配置的 `8081`，对应 Vite 的环回代理；随机端口发现和受控
 IPC 随 Tauri 生命周期实施。认证与来源过滤器已实现，完整桌面入口仍需接入启动
@@ -95,30 +100,30 @@ IPC 随 Tauri 生命周期实施。认证与来源过滤器已实现，完整桌
 调用方超时、中断及未交付或迟到会话的关闭；不保证任意底层流立即响应中断。
 
 用户已新增 `configuration.LinkSshLocalApiSessionConfiguration`，把受控 stdin 和
-会话装配为 Spring 生命周期资源，local-windows 初始化时最多等待十秒，失败
+会话装配为 Spring 生命周期资源，desktop-local 初始化时最多等待十秒，失败
 终止启动；先关闭会话，再关闭输入流。`readWithin` 可见性已修正，六个装配专项
 测试通过，覆盖单例、非懒加载、失败和清理顺序，不读取真实 System.in。两个
 session 技术类型与 readWithin 公开仅供 Bootstrap 装配，内部 read 和会话构造器
 无需公开。下一教程块为 `session.LinkSshLocalApiFilter`，校验环回来源、精确
 Origin 白名单及 Bearer 令牌，把认证成功的会话身份包装为标准 Principal。
 过滤器与 HTTP 注册已由用户实现，按来源→Spring CORS→令牌认证处理，通过单个
-FilterRegistrationBean 注册，local-windows.yml 显式配置开发 Origin。过滤器
+FilterRegistrationBean 注册，desktop-local.yml 显式配置开发 Origin。过滤器
 十六项及 HTTP 装配五项通过，覆盖合法预检、普通 OPTIONS 认证、实际 401 的
 跨域响应和 Servlet 注册；受影响 Reactor 回归通过，Bootstrap 142 项零失败，
 包含十七项架构检查。原生启动令牌与进程对象已实现，两套十三项专项通过，仍未
 接入 Tauri run、端口发现或前端认证，不发布凭据入口。当前不得把手动 java -jar
 当作已经完成受控 stdin 初始化的启动方式。
 
-当前教程块为 session.LinkSshLocalApiReadySignal，仅在 local-windows 的所属
+当前教程块为 session.LinkSshLocalApiReadySignal，仅在 desktop-local 的所属
 上下文收到 ApplicationReadyEvent 后，将实际端口发布为 LSRD/version/port 七字节
-二进制帧。配套关闭 Banner，以 logback-local-windows.xml 将普通日志输出到
+二进制帧。配套关闭 Banner，以 logback-desktop-local.xml 将普通日志输出到
 stderr，stdout 保留给机器协议。组件和资源已完成，通知十项及资源两项专项通过，
 受影响 Reactor 回归通过，Bootstrap 154 项零失败，包含十七项架构检查。原生端
 尚未读取此帧，下一块实现受截止时间约束的读取器；就绪通知不代替后续 HTTP
 认证验证、退出监测和真实管道联调。
 
 使用可执行 JAR 启动时，修改源码配置不会更新正在运行的制品。需先在原终端停止
-旧服务，执行 `mvn -pl linkssh-bootstrap -am package`，再以 `local-windows` Profile
+旧服务，执行 `mvn -pl linkssh-bootstrap -am package`，再以 `desktop-local` Profile
 启动新 JAR，并检查实际监听地址。仅重启旧 JAR 仍会读取其原有打包配置。
 
 ## 本地持久化装配
@@ -137,7 +142,7 @@ application.yml
 
 ## 本地凭据目录生命周期
 
-`local-windows` Profile 下，`LinkSshCredentialConfiguration` 根据配置创建
+`desktop-local` Profile 下，`LinkSshCredentialConfiguration` 根据配置创建
 `LinkSshCredentialDirectory`。该生命周期对象委托 local-storage 创建受限目录并
 取得独占锁，通过 `linkSshCredentialDirectory` Path Bean 向 Execution 提供目录。
 Spring 容器关闭时调用 close 释放锁，目录及固定锁文件保留。

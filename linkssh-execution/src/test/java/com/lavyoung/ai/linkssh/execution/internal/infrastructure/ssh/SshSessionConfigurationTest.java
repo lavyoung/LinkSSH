@@ -48,7 +48,7 @@ class SshSessionConfigurationTest {
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
 
     @Test
-    void shouldNotCreateSessionPortWithoutLocalWindowsProfile() {
+    void shouldNotCreateSessionPortWithoutDesktopLocalProfile() {
         try (var context = new AnnotationConfigApplicationContext()) {
             context.register(SshSessionConfiguration.class);
             context.refresh();
@@ -212,7 +212,7 @@ class SshSessionConfigurationTest {
      * 普通 Spring 隔离容器显式提供 ISO Duration 转换，真实 5s 由 Bootstrap 测试验证。
      */
     private static void configureSessionProperties(AnnotationConfigApplicationContext context) {
-        context.getEnvironment().setActiveProfiles("local-windows");
+        context.getEnvironment().setActiveProfiles("desktop-local");
         var conversions = new org.springframework.core.convert.support.DefaultConversionService();
         conversions.addConverter(String.class, Duration.class, Duration::parse);
         context.getBeanFactory().setConversionService(conversions);

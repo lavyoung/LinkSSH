@@ -6,7 +6,7 @@ spring:
     banner-mode: off
 
 logging:
-  config: classpath:logback-local-windows.xml
+  config: classpath:logback-desktop-local.xml
 
 linkssh:
   local-api:

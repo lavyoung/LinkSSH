@@ -27,7 +27,7 @@ import java.util.UUID;
  */
 @RestController
 @RequestMapping("/api/hosts/{hostId}/credential")
-@Profile("local-windows")
+@Profile("desktop-local")
 @RequiredArgsConstructor
 public class SshCredentialController {
 

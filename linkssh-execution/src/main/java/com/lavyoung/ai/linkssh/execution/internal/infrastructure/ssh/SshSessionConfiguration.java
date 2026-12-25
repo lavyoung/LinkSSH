@@ -15,14 +15,14 @@ import java.time.Duration;
 /**
  * 装配由 Spring 管理生命周期的 SSH 会话适配器。
  *
- * <p>当前在 local-windows Profile 下启用，使用已经装配的凭据解析端口。
+ * <p>当前在 desktop-local Profile 下启用，使用已经装配的凭据解析端口。
  * 客户端安全配置、会话管理和资源释放仍由现有适配器负责。</p>
  *
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
  * @since 0.1.0
  */
 @Configuration(proxyBeanMethods = false)
-@Profile("local-windows")
+@Profile("desktop-local")
 public class SshSessionConfiguration {
 
     /**
