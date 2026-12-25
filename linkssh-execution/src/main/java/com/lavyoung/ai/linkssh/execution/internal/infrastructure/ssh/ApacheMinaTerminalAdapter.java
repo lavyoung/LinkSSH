@@ -5,6 +5,7 @@ import com.lavyoung.ai.linkssh.execution.SshTerminalSize;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshTerminalPort;
 import com.lavyoung.ai.linkssh.execution.internal.validation.DurationChecks;
 import org.apache.sshd.client.channel.ChannelShell;
+import org.apache.sshd.client.session.ClientSession;
 import org.apache.sshd.common.future.CloseFuture;
 
 import java.io.IOException;
@@ -57,17 +58,17 @@ final class ApacheMinaTerminalAdapter implements SshTerminalPort {
     }
 
     /**
-     * 打开带 PTY 的 Shell，并交付内部终端句柄。
+     * 打开终端并绑定实际父连接的关闭监听。
      *
      * @param sessionId 已由应用层校验归属的父连接标识
-     * @param size      初始终端字符尺寸
-     * @param timeout   正数 Shell 打开等待预算
+     * @param size      初始字符尺寸
+     * @param timeout   正数打开等待预算
      * @return 新终端句柄；父连接不可用时为空
-     * @throws NullPointerException     当任一参数为空时抛出
-     * @throws IllegalArgumentException 当等待预算非法时抛出
-     * @throws InterruptedException     打开等待被中断时传播
-     * @throws UncheckedIOException     Shell 打开发生 I/O 故障时保留原始原因
-     * @throws RuntimeException         通道包装失败时保留原始原因及清理故障
+     * @throws NullPointerException     参数或实际父连接为空时抛出
+     * @throws IllegalArgumentException 等待预算非法时抛出
+     * @throws InterruptedException     打开或补偿清理被中断时传播
+     * @throws UncheckedIOException     Shell 打开发生 I/O 故障时保留原因
+     * @throws RuntimeException         包装、绑定或清理失败时保留诊断原因
      */
     @Override
     public Optional<Channel> open(SshSessionId sessionId, SshTerminalSize size, Duration timeout) throws InterruptedException {
@@ -78,8 +79,8 @@ final class ApacheMinaTerminalAdapter implements SshTerminalPort {
         Optional<ChannelShell> opened;
         try {
             opened = sessions.openShell(sessionId, size, timeout);
-        } catch (IOException e) {
-            throw new UncheckedIOException("SSH terminal opening failed", e);
+        } catch (IOException failure) {
+            throw new UncheckedIOException("SSH terminal opening failed", failure);
         }
 
         if (opened.isEmpty()) {
@@ -90,10 +91,26 @@ final class ApacheMinaTerminalAdapter implements SshTerminalPort {
         ApacheMinaTerminalChannel terminal;
         try {
             terminal = new ApacheMinaTerminalChannel(shell, outputCapacity, cleanupTimeout);
-        } catch (RuntimeException | Error error) {
-            closeAfterFailure(shell, error);
-            throw error;
+        } catch (RuntimeException | Error failure) {
+            closeAfterFailure(shell, failure);
+            throw failure;
         }
+
+        boolean available;
+        try {
+            ClientSession parent = Objects.requireNonNull(shell.getClientSession(), "Opened Shell parent session must not be null");
+            terminal.watchParent(parent, cleanupTimeout);
+            available = parent.isOpen() && parent.isAuthenticated();
+        } catch (RuntimeException | Error failure) {
+            closeAfterFailure(terminal, failure);
+            throw failure;
+        }
+
+        if (!available) {
+            terminal.close(cleanupTimeout);
+            return Optional.empty();
+        }
+
         return Optional.of(terminal);
     }
 
@@ -115,6 +132,27 @@ final class ApacheMinaTerminalAdapter implements SshTerminalPort {
         } catch (IOException | RuntimeException | Error e) {
             if (e != error) {
                 error.addSuppressed(e);
+            }
+        }
+    }
+
+    /**
+     * 回收已经接管 Shell 的完整终端，保留原故障及补偿故障。
+     *
+     * @param terminal 已拥有输出任务及可能已绑定监听器的终端
+     * @param failure  需要继续传播的原始故障
+     */
+    private void closeAfterFailure(ApacheMinaTerminalChannel terminal, Throwable failure) {
+        try {
+            terminal.close(cleanupTimeout);
+        } catch (InterruptedException cleanupFailure) {
+            if (cleanupFailure != failure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+            Thread.currentThread().interrupt();
+        } catch (RuntimeException | Error cleanupFailure) {
+            if (cleanupFailure != failure) {
+                failure.addSuppressed(cleanupFailure);
             }
         }
     }

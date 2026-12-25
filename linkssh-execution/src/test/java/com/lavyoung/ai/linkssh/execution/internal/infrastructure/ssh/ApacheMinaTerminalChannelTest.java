@@ -4,9 +4,12 @@ import com.lavyoung.ai.linkssh.execution.SshTerminalData;
 import com.lavyoung.ai.linkssh.execution.SshTerminalManagement;
 import com.lavyoung.ai.linkssh.execution.SshTerminalSize;
 import org.apache.sshd.client.channel.ChannelShell;
+import org.apache.sshd.client.session.ClientSession;
 import org.apache.sshd.common.channel.ChannelPipedInputStream;
 import org.apache.sshd.common.channel.LocalWindow;
 import org.apache.sshd.common.future.CloseFuture;
+import org.apache.sshd.common.future.DefaultCloseFuture;
+import org.apache.sshd.common.future.SshFutureListener;
 import org.junit.jupiter.api.Test;
 
 import java.io.*;
@@ -29,6 +32,117 @@ import static org.mockito.Mockito.*;
  */
 class ApacheMinaTerminalChannelTest {
     private static final Duration WAIT = Duration.ofSeconds(3);
+
+    @Test
+    void shouldAutomaticallyReleaseFullOutputBufferWhenParentCloses() throws Exception {
+        ChannelPipedInputStream source = pipe();
+        ChannelShell shell = shell(source, new ByteArrayOutputStream());
+        ApacheMinaTerminalChannel terminal = new ApacheMinaTerminalChannel(shell, 4, WAIT);
+        DefaultCloseFuture parentClosed = new DefaultCloseFuture("synthetic-full-buffer-parent", null);
+        ClientSession parent = parentWithCloseFuture(parentClosed);
+        terminal.watchParent(parent, WAIT);
+        try {
+            source.receive(new byte[]{1, 2, 3, 4, 5}, 0, 5);
+            try (SshTerminalManagement.Output output = assertInstanceOf(SshTerminalManagement.Output.class,
+                terminal.read(0, 4, WAIT))) {
+                assertEquals(4, output.data().size());
+            }
+            parentClosed.setClosed();
+            long started = System.nanoTime();
+            while (source.isOpen()) {
+                if (System.nanoTime() - started >= WAIT.toNanos()) {
+                    fail("Parent close did not release the terminal output source");
+                }
+                Thread.sleep(1);
+            }
+            assertEquals(SshTerminalManagement.ReadState.TERMINAL_NOT_AVAILABLE, terminal.read(0, 4, WAIT));
+            assertThrows(IllegalStateException.class, () -> terminal.watchParent(parent, WAIT));
+        } finally {
+            terminal.close(WAIT);
+        }
+        verify(parent).removeCloseFutureListener(any());
+        verify(parent, never()).close(anyBoolean());
+    }
+
+    @Test
+    void shouldJoinParentCleanupOutsideResourceLockWhenForegroundCloseIsAlreadyRunning() throws Exception {
+        ChannelPipedInputStream source = pipe();
+        ChannelShell shell = shell(source, new ByteArrayOutputStream());
+        CloseFuture closed = mock(CloseFuture.class);
+        when(closed.isClosed()).thenReturn(true);
+        CountDownLatch closing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            closing.countDown();
+            release.await();
+            return closed;
+        }).when(shell).close(false);
+        ApacheMinaTerminalChannel terminal = new ApacheMinaTerminalChannel(shell, 8, WAIT);
+        DefaultCloseFuture parentClosed = new DefaultCloseFuture("synthetic-close-race-parent", null);
+        ClientSession parent = parentWithCloseFuture(parentClosed);
+        terminal.watchParent(parent, WAIT);
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> foreground = executor.submit(() -> {
+                terminal.close(WAIT);
+                return null;
+            });
+            try {
+                assertTrue(closing.await(3, TimeUnit.SECONDS));
+                parentClosed.setClosed();
+                release.countDown();
+                foreground.get(3, TimeUnit.SECONDS);
+            } finally {
+                release.countDown();
+            }
+        }
+        assertFalse(source.isOpen());
+        verify(shell, times(2)).close(false);
+        verify(parent).removeCloseFutureListener(any());
+        verify(parent, never()).close(anyBoolean());
+    }
+
+    @Test
+    void shouldReportBackgroundCleanupFailureToForegroundOwnerWithoutWaitingForItself() throws Exception {
+        ChannelPipedInputStream source = pipe();
+        ChannelShell shell = shell(source, new ByteArrayOutputStream());
+        CloseFuture closed = mock(CloseFuture.class);
+        when(closed.isClosed()).thenReturn(true);
+        IllegalStateException original = new IllegalStateException("Synthetic background cleanup failure");
+        CountDownLatch attempted = new CountDownLatch(1);
+        AtomicInteger attempts = new AtomicInteger();
+        doAnswer(invocation -> {
+            if (attempts.incrementAndGet() == 1) {
+                attempted.countDown();
+                throw original;
+            }
+            return closed;
+        }).when(shell).close(false);
+        ApacheMinaTerminalChannel terminal = new ApacheMinaTerminalChannel(shell, 8, WAIT);
+        DefaultCloseFuture parentClosed = new DefaultCloseFuture("synthetic-failed-parent", null);
+        ClientSession parent = parentWithCloseFuture(parentClosed);
+        terminal.watchParent(parent, WAIT);
+        parentClosed.setClosed();
+        assertTrue(attempted.await(3, TimeUnit.SECONDS));
+        assertSame(original, assertThrows(IllegalStateException.class, () -> terminal.close(WAIT)));
+        assertFalse(source.isOpen());
+        verify(parent).removeCloseFutureListener(any());
+        verify(parent, never()).close(anyBoolean());
+    }
+
+    private static ClientSession parentWithCloseFuture(DefaultCloseFuture closed) {
+        ClientSession parent = mock(ClientSession.class);
+        doAnswer(invocation -> {
+            SshFutureListener<CloseFuture> listener = invocation.getArgument(0);
+            closed.addListener(listener);
+            return null;
+        }).when(parent).addCloseFutureListener(any());
+        doAnswer(invocation -> {
+            SshFutureListener<CloseFuture> listener = invocation.getArgument(0);
+            closed.removeListener(listener);
+            return null;
+        }).when(parent).removeCloseFutureListener(any());
+        return parent;
+    }
 
     @Test
     void shouldCombineInputOutputResizeAndRepeatedCloseWithoutClosingParent() throws Exception {

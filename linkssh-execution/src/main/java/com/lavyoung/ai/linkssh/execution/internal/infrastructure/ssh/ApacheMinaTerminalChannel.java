@@ -6,6 +6,7 @@ import com.lavyoung.ai.linkssh.execution.SshTerminalSize;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshTerminalPort;
 import com.lavyoung.ai.linkssh.execution.internal.validation.DurationChecks;
 import org.apache.sshd.client.channel.ChannelShell;
+import org.apache.sshd.client.session.ClientSession;
 import org.apache.sshd.common.future.CloseFuture;
 
 import java.io.IOException;
@@ -58,6 +59,12 @@ final class ApacheMinaTerminalChannel implements SshTerminalPort.Channel {
      * 关闭开始后拒绝新的尺寸请求，清理失败时仍允许再次 close。
      */
     private volatile boolean closing;
+    /**
+     * 当前终端持有的父连接监听组件，尚未绑定时为空。
+     *
+     * <p>字段的安装与读取由当前对象的监视器保护。</p>
+     */
+    private TerminalParentCloseWatcher parentWatcher;
 
     /**
      * 接管已打开的同步流 Shell 并启动输出读取。
@@ -76,6 +83,29 @@ final class ApacheMinaTerminalChannel implements SshTerminalPort.Channel {
         }
         this.input = new TerminalInputWriter(channel, cleanupTimeout);
         this.output = new TerminalOutputSession(channel.getInvertedOut(), outputCapacity);
+    }
+
+    /**
+     * 保存并启动当前终端的父连接关闭监听。
+     *
+     * @param parent         当前 Shell 所属的实际父连接
+     * @param cleanupTimeout 父连接关闭后的清理预算
+     * @throws NullPointerException     参数为空时抛出
+     * @throws IllegalArgumentException 清理预算非法时抛出
+     * @throws IllegalStateException    已绑定或已经开始关闭时抛出
+     * @throws RuntimeException         SDK 注册监听失败时传播
+     */
+    synchronized void watchParent(ClientSession parent, Duration cleanupTimeout) {
+        Objects.requireNonNull(parent, "Terminal parent session must not be null");
+        DurationChecks.positiveNanos(cleanupTimeout, "Parent terminal cleanup timeout");
+
+        if (parentWatcher != null || closing) {
+            throw new IllegalStateException("Terminal parent watcher cannot be installed");
+        }
+
+        // 先保存所有权，再启动；父连接可能已经关闭并立即触发通知。
+        parentWatcher = new TerminalParentCloseWatcher(parent, this, cleanupTimeout);
+        parentWatcher.start();
     }
 
     /**
@@ -160,6 +190,55 @@ final class ApacheMinaTerminalChannel implements SshTerminalPort.Channel {
     }
 
     /**
+     * 关闭终端资源，并观察父连接后台清理任务的结果。
+     *
+     * <p>资源清理与后台任务等待共享一次预算。等待后台任务时，
+     * 原有清理锁已经释放，避免阻塞同样需要取得该锁的清理线程。</p>
+     *
+     * <p>父连接清理线程只执行资源关闭，不等待自身退出。
+     * 调用方关闭时负责解绑监听并观察任务结果。</p>
+     *
+     * @param timeout 正数关闭等待预算
+     * @throws InterruptedException 关闭或等待被中断时传播并恢复标记
+     * @throws RuntimeException     参数非法、清理失败或任务等待超时时抛出
+     */
+    @Override
+    public void close(Duration timeout) throws InterruptedException {
+        long budget = DurationChecks.positiveNanos(timeout, "Terminal close timeout");
+        long started = System.nanoTime();
+        boolean interrupted = Thread.interrupted();
+        List<Throwable> failures = new ArrayList<>();
+
+        TerminalParentCloseWatcher watcher;
+        synchronized (this) {
+            closing = true;
+            watcher = parentWatcher;
+        }
+
+        try {
+            closeChannel(remainingTimeout(budget, started));
+        } catch (InterruptedException | RuntimeException | Error failure) {
+            failures.add(failure);
+        }
+
+        interrupted |= Thread.interrupted();
+        if (watcher != null && !watcher.isCleanupThread()) {
+            try {
+                watcher.detachAndAwait(remainingTimeout(budget, started));
+            } catch (InterruptedException | RuntimeException | Error failure) {
+                failures.add(failure);
+            }
+        }
+
+        interrupted |= Thread.interrupted();
+        if (interrupted && failures.stream().noneMatch(failure -> failure instanceof InterruptedException)) {
+            failures.add(new InterruptedException("Terminal closing was interrupted"));
+        }
+        rethrowCloseFailures(failures);
+
+    }
+
+    /**
      * 串行关闭 Shell、输出和输入任务。
      *
      * <p>等待清理锁与各项资源清理共享本次预算。一项清理失败后，
@@ -175,8 +254,7 @@ final class ApacheMinaTerminalChannel implements SshTerminalPort.Channel {
      * @throws InterruptedException 清理或锁等待被中断时传播
      * @throws RuntimeException     参数非法、锁等待超时或资源清理失败时抛出
      */
-    @Override
-    public void close(Duration timeout) throws InterruptedException {
+    private void closeChannel(Duration timeout) throws InterruptedException {
         long budget = DurationChecks.positiveNanos(timeout, "Terminal channel close timeout");
         long started = System.nanoTime();
         boolean interrupted = Thread.interrupted();

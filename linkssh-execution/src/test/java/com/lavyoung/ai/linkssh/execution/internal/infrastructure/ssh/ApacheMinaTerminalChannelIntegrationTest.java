@@ -8,6 +8,7 @@ import com.lavyoung.ai.linkssh.host.HostId;
 import com.lavyoung.ai.linkssh.host.SshConnectionTarget;
 import com.lavyoung.ai.linkssh.host.SshHostKeyFingerprint;
 import org.apache.sshd.client.channel.ChannelShell;
+import org.apache.sshd.common.channel.ChannelPipedInputStream;
 import org.apache.sshd.common.config.keys.KeyUtils;
 import org.apache.sshd.common.digest.BuiltinDigests;
 import org.apache.sshd.common.keyprovider.KeyPairProvider;
@@ -54,6 +55,7 @@ class ApacheMinaTerminalChannelIntegrationTest {
     private SshServer server;
     private ApacheMinaSshSessionAdapter sessions;
     private SshSessionId sessionId;
+    private SshConnectionTarget target;
     private SshTerminalPort.Channel terminal;
     private final BlockingQueue<EchoShell> shells = new LinkedBlockingQueue<>();
 
@@ -80,7 +82,7 @@ class ApacheMinaTerminalChannelIntegrationTest {
             ? Optional.of(new PasswordCredentialMaterial(TEST_PASSWORD.toCharArray())) : Optional.empty());
         sessions.start();
         sessionId = SshSessionId.newId();
-        SshConnectionTarget target = new SshConnectionTarget(new HostId(UUID.randomUUID()),
+        target = new SshConnectionTarget(new HostId(UUID.randomUUID()),
             "127.0.0.1", server.getPort(), TEST_USERNAME, credential,
             new SshHostKeyFingerprint(KeyUtils.getFingerPrint(BuiltinDigests.sha256, hostKey.getPublic())));
         assertInstanceOf(SshConnectionResult.Connected.class, sessions.connect(sessionId, target, WAIT, WAIT));
@@ -131,7 +133,9 @@ class ApacheMinaTerminalChannelIntegrationTest {
     @Test
     void shouldRetainFinalOutputUntilAcknowledgedAfterRemoteShellExits() throws Exception {
         ChannelShell raw = sessions.openShell(sessionId, new SshTerminalSize(80, 24), WAIT).orElseThrow();
-        terminal = new ApacheMinaTerminalChannel(raw, 128, WAIT);
+        ApacheMinaTerminalChannel watched = new ApacheMinaTerminalChannel(raw, 128, WAIT);
+        terminal = watched;
+        watched.watchParent(raw.getClientSession(), WAIT);
         EchoShell shell = awaitShell();
         CountDownLatch closed = new CountDownLatch(1);
         raw.addCloseFutureListener(future -> closed.countDown());
@@ -152,6 +156,56 @@ class ApacheMinaTerminalChannelIntegrationTest {
         assertNotNull(shell, "Server did not receive the Shell request");
         assertTrue(shell.started.await(5, TimeUnit.SECONDS));
         return shell;
+    }
+
+    @Test
+    void shouldAutomaticallyReleaseOutputAfterActualParentSessionDisconnects() throws Exception {
+        ChannelShell raw = sessions.openShell(sessionId, new SshTerminalSize(80, 24), WAIT).orElseThrow();
+        ChannelPipedInputStream source = assertInstanceOf(ChannelPipedInputStream.class, raw.getInvertedOut());
+        ApacheMinaTerminalChannel watched = new ApacheMinaTerminalChannel(raw, 128, WAIT);
+        terminal = watched;
+        watched.watchParent(raw.getClientSession(), WAIT);
+        EchoShell shell = awaitShell();
+        assertTrue(source.isOpen());
+        sessions.disconnect(sessionId, WAIT);
+        assertTrue(shell.destroyed.await(5, TimeUnit.SECONDS));
+        awaitOutputRelease(source);
+        assertEquals(SshTerminalManagement.ReadState.TERMINAL_NOT_AVAILABLE, terminal.read(0, 128, WAIT));
+        terminal.close(WAIT);
+    }
+
+    @Test
+    void shouldReleaseOldTerminalOnReconnectWithoutClosingReplacementParent() throws Exception {
+        ChannelShell raw = sessions.openShell(sessionId, new SshTerminalSize(80, 24), WAIT).orElseThrow();
+        ChannelPipedInputStream source = assertInstanceOf(ChannelPipedInputStream.class, raw.getInvertedOut());
+        ApacheMinaTerminalChannel old = new ApacheMinaTerminalChannel(raw, 128, WAIT);
+        terminal = old;
+        old.watchParent(raw.getClientSession(), WAIT);
+        awaitShell();
+        assertInstanceOf(SshConnectionResult.Connected.class, sessions.connect(sessionId, target, WAIT, WAIT));
+        awaitOutputRelease(source);
+        old.close(WAIT);
+        assertEquals(Optional.of(SshSessionStatus.CONNECTED), sessions.findStatus(sessionId));
+        terminal = new ApacheMinaTerminalAdapter(sessions, 128, WAIT)
+            .open(sessionId, new SshTerminalSize(80, 24), WAIT).orElseThrow();
+        awaitShell();
+        byte[] synthetic = new byte[]{7, 6, 5};
+        try (SshTerminalData input = SshTerminalData.copyOf(synthetic, 0, synthetic.length)) {
+            assertEquals(SshTerminalManagement.WriteResult.WRITTEN, terminal.write(input, WAIT));
+            assertBytes(terminal, synthetic);
+        } finally {
+            Arrays.fill(synthetic, (byte) 0);
+        }
+    }
+
+    private static void awaitOutputRelease(ChannelPipedInputStream source) throws InterruptedException {
+        long started = System.nanoTime();
+        while (source.isOpen()) {
+            if (System.nanoTime() - started >= WAIT.toNanos()) {
+                fail("Disconnected parent did not release the client output stream");
+            }
+            Thread.sleep(1);
+        }
     }
 
     @Test

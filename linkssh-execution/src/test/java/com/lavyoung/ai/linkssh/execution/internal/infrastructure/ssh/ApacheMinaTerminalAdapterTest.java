@@ -5,6 +5,7 @@ import com.lavyoung.ai.linkssh.execution.SshTerminalManagement;
 import com.lavyoung.ai.linkssh.execution.SshTerminalSize;
 import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshTerminalPort;
 import org.apache.sshd.client.channel.ChannelShell;
+import org.apache.sshd.client.session.ClientSession;
 import org.apache.sshd.common.future.CloseFuture;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -121,6 +122,47 @@ class ApacheMinaTerminalAdapterTest {
     }
 
     @Test
+    void shouldReleaseCompleteTerminalWhenParentListenerRegistrationFails() throws Exception {
+        ChannelShell shell = openedShell();
+        ByteArrayInputStream source = spy(new ByteArrayInputStream(new byte[0]));
+        when(shell.getInvertedOut()).thenReturn(source);
+        ClientSession parent = shell.getClientSession();
+        IllegalStateException original = new IllegalStateException("Synthetic listener registration failure");
+        doThrow(original).when(parent).addCloseFutureListener(any());
+        when(sessions.openShell(sessionId, size, WAIT)).thenReturn(Optional.of(shell));
+        assertSame(original, assertThrows(IllegalStateException.class,
+            () -> port().open(sessionId, size, WAIT)));
+        verify(source).close();
+        verify(shell).close(false);
+        verify(parent, never()).close(anyBoolean());
+    }
+
+    @Test
+    void shouldCloseTerminalBeforeReturningEmptyWhenActualParentIsNoLongerOpen() throws Exception {
+        ChannelShell shell = openedShell();
+        ClientSession parent = shell.getClientSession();
+        when(parent.isOpen()).thenReturn(false);
+        when(sessions.openShell(sessionId, size, WAIT)).thenReturn(Optional.of(shell));
+        assertTrue(port().open(sessionId, size, WAIT).isEmpty());
+        verify(shell).close(false);
+        verify(parent).addCloseFutureListener(any());
+        verify(parent).removeCloseFutureListener(any());
+        verify(parent, never()).close(anyBoolean());
+    }
+
+    @Test
+    void shouldReleaseCompleteTerminalWhenOpenedShellHasNoParent() throws Exception {
+        ChannelShell shell = openedShell();
+        ByteArrayInputStream source = spy(new ByteArrayInputStream(new byte[0]));
+        when(shell.getInvertedOut()).thenReturn(source);
+        when(shell.getClientSession()).thenReturn(null);
+        when(sessions.openShell(sessionId, size, WAIT)).thenReturn(Optional.of(shell));
+        assertThrows(NullPointerException.class, () -> port().open(sessionId, size, WAIT));
+        verify(source).close();
+        verify(shell).close(false);
+    }
+
+    @Test
     void shouldCloseCandidateAndRethrowOriginalWhenWrappingFails() throws Exception {
         ChannelShell shell = openedShell();
         IllegalStateException original = new IllegalStateException("Synthetic stream setup failure");
@@ -202,6 +244,10 @@ class ApacheMinaTerminalAdapterTest {
 
     private static ChannelShell openedShell() {
         ChannelShell shell = mock(ChannelShell.class);
+        ClientSession parent = mock(ClientSession.class);
+        when(parent.isOpen()).thenReturn(true);
+        when(parent.isAuthenticated()).thenReturn(true);
+        when(shell.getClientSession()).thenReturn(parent);
         CloseFuture closed = mock(CloseFuture.class);
         when(closed.isClosed()).thenReturn(true);
         when(shell.isOpen()).thenReturn(true);
