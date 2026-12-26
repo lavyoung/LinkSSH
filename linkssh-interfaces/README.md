@@ -1,5 +1,11 @@
 # LinkSSH Interfaces
 
+终端 HTTP 入口等待预算复用 `SshTimeoutProperties`：
+`linkssh.ssh.timeouts.terminal-open` 默认 10s，
+`linkssh.ssh.timeouts.terminal-close` 默认 5s，均支持独立部署覆盖并在启动时校验。
+它们用于显式 API 调用，不替代 `linkssh.ssh.terminal.timeouts.close` 的后台资源
+清理预算。Controller 待后续教程接入，当前未开放终端 HTTP 路由。
+
 ## 模块职责
 
 `linkssh-interfaces` 是系统的入站适配器模块，负责：

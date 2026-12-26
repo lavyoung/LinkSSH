@@ -48,6 +48,7 @@ ADR 编号一经使用不得重复。决策变化时新增 ADR，不重写历史
 | [0012](0012-localized-http-problem-facade.md)            | 枚举、统一 I18n 与公开 HTTP 问题响应门面           | Accepted |
 | [0013](0013-cross-platform-ssh-io-transport.md)          | 统一官方 MINA 传输，兼顾 Windows 与 macOS          | Accepted |
 | [0014](0014-desktop-local-and-platform-assembly.md)      | 分离本地桌面通用装配与平台密钥存储                 | Accepted |
+| [0015](0015-interactive-terminal-transport.md)           | 交互终端传输、认证与消费确认                       | Proposed |
 
 ## 模板
 
