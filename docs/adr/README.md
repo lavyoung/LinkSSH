@@ -32,23 +32,24 @@ ADR 编号一经使用不得重复。决策变化时新增 ADR，不重写历史
 
 ## 索引
 
-| 编号                                                     | 决策                                               | 状态     |
-|----------------------------------------------------------|----------------------------------------------------|----------|
-| [0001](0001-modular-monolith-ddd-java21.md)              | 采用模块化单体、DDD 与 Java 21                     | Accepted |
-| [0002](0002-desktop-internationalization.md)             | 桌面端采用资源键驱动的中英文国际化                 | Accepted |
-| [0003](0003-apache-mina-sshd-client.md)                  | 采用 Apache MINA SSHD 实现安全 SSH 连接            | Accepted |
-| [0004](0004-separate-linkcode-repository.md)             | 将代码智能体作为独立 LinkCode 仓库建设             | Accepted |
-| [0005](0005-dual-deployment-topology.md)                 | 同时支持自包含桌面与远程服务部署                   | Accepted |
-| [0006](0006-platform-native-credential-storage.md)       | 本地凭据采用系统密钥链 DEK 与 AES-GCM 文件混合存储 | Accepted |
-| [0007](0007-error-handling-and-operational-logging.md)   | 统一失败契约、诊断日志与协议错误映射               | Proposed |
-| [0008](0008-reusable-local-storage-support.md)           | 提取可复用的本地文件安全与目录锁模块               | Accepted |
-| [0009](0009-host-enrollment-and-first-use-trust.md)      | 主机离线配置、受控凭据录入与首次连接信任           | Accepted |
-| [0010](0010-build-time-desktop-distributions.md)         | 构建时选择一体桌面包或纯客户端包                   | Accepted |
-| [0011](0011-rest-component-reuse-and-maintainability.md) | 统一 REST 技术组件与复用边界，控制维护风险         | Accepted |
-| [0012](0012-localized-http-problem-facade.md)            | 枚举、统一 I18n 与公开 HTTP 问题响应门面           | Accepted |
-| [0013](0013-cross-platform-ssh-io-transport.md)          | 统一官方 MINA 传输，兼顾 Windows 与 macOS          | Accepted |
-| [0014](0014-desktop-local-and-platform-assembly.md)      | 分离本地桌面通用装配与平台密钥存储                 | Accepted |
-| [0015](0015-interactive-terminal-transport.md)           | 交互终端传输、认证与消费确认                       | Proposed |
+| 编号                                                       | 决策                                               | 状态     |
+|------------------------------------------------------------|----------------------------------------------------|----------|
+| [0001](0001-modular-monolith-ddd-java21.md)                | 采用模块化单体、DDD 与 Java 21                     | Accepted |
+| [0002](0002-desktop-internationalization.md)               | 桌面端采用资源键驱动的中英文国际化                 | Accepted |
+| [0003](0003-apache-mina-sshd-client.md)                    | 采用 Apache MINA SSHD 实现安全 SSH 连接            | Accepted |
+| [0004](0004-separate-linkcode-repository.md)               | 将代码智能体作为独立 LinkCode 仓库建设             | Accepted |
+| [0005](0005-dual-deployment-topology.md)                   | 同时支持自包含桌面与远程服务部署                   | Accepted |
+| [0006](0006-platform-native-credential-storage.md)         | 本地凭据采用系统密钥链 DEK 与 AES-GCM 文件混合存储 | Accepted |
+| [0007](0007-error-handling-and-operational-logging.md)     | 统一失败契约、诊断日志与协议错误映射               | Proposed |
+| [0008](0008-reusable-local-storage-support.md)             | 提取可复用的本地文件安全与目录锁模块               | Accepted |
+| [0009](0009-host-enrollment-and-first-use-trust.md)        | 主机离线配置、受控凭据录入与首次连接信任           | Accepted |
+| [0010](0010-build-time-desktop-distributions.md)           | 构建时选择一体桌面包或纯客户端包                   | Accepted |
+| [0011](0011-rest-component-reuse-and-maintainability.md)   | 统一 REST 技术组件与复用边界，控制维护风险         | Accepted |
+| [0012](0012-localized-http-problem-facade.md)              | 枚举、统一 I18n 与公开 HTTP 问题响应门面           | Accepted |
+| [0013](0013-cross-platform-ssh-io-transport.md)            | 统一官方 MINA 传输，兼顾 Windows 与 macOS          | Accepted |
+| [0014](0014-desktop-local-and-platform-assembly.md)        | 分离本地桌面通用装配与平台密钥存储                 | Accepted |
+| [0015](0015-interactive-terminal-transport.md)             | 交互终端传输、认证与消费确认                       | Accepted |
+| [0016](0016-terminal-stream-ownership-and-flow-control.md) | 终端流所有权、消费确认与有界关闭                   | Accepted |
 
 ## 模板
 

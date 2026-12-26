@@ -1,35 +1,32 @@
 # LinkSSH Local Storage
 
-本模块按 ADR-0008 提供本地文件安全技术支持。
+`linkssh-local-storage` 按 [ADR-0008](../docs/adr/0008-reusable-local-storage-support.md)
+提供本地文件权限与目录独占锁技术支持，不承载凭据加密、系统密钥链、SQLite、日志或业务错误映射。
 
-## 公开类型
+## 公开 API 与目录
 
-- `OwnerOnlyFileAccess` 统一 POSIX/ACL 文件属性、受限目录及临时文件创建与目录校验。
-- `ExclusiveDirectoryLock` 管理固定锁文件的独占锁和资源释放。
+公开类型直接位于 `com.lavyoung.ai.linkssh.localstorage`，模块元数据声明独立的 `localstorage` 模块：
 
-包名为 `com.lavyoung.ai.linkssh.localstorage`。技术类直接放在根包，模块元数据
-声明独立的 localstorage 模块。生产操作使用 JDK 文件系统 API。
+- `OwnerOnlyFileAccess`：POSIX/ACL 文件属性、受限目录及临时文件创建、已有目录校验。
+- `ExclusiveDirectoryLock`：固定锁文件的独占锁、所有权与关闭释放。
 
-## 依赖方向
+实现使用 JDK 文件系统 API，不依赖其他 LinkSSH 模块。Bootstrap 和 Execution Infrastructure 消费公开类型；Domain、Application
+和 Interfaces 不直接使用本技术模块。
 
-Bootstrap 及 Execution Infrastructure 消费本模块公开类型。本模块不依赖其他
-LinkSSH 模块，Domain、Application 和 Interfaces 不直接使用本模块。
+## 使用约束
 
-## 范围
+POSIX 目录权限为 0700、文件为 0600；Windows 使用所有者 ACL。已有目录只检查，权限不满足时失败，不擅自修复或放宽。调用者提供可信目录并负责资源生命周期；文件锁要求所有写入者遵守同一协议。
 
-集中维护目录 700、文件 600 和 Windows 所有者 ACL。已有目录只检查，权限不满足
-时失败。调用者负责配置可信应用目录，文件锁需要所有写入者遵守相同协议。
+关闭锁对象释放文件锁，保留目录及固定锁文件，不删除数据库或凭据。目录锁不自动扩展为其他路径或整个应用的单进程保证。Windows
+路径已有真实文件与跨进程测试；POSIX 分支及 macOS 实机须在对应平台验收。
 
-凭据加密、密钥链、SQLite、日志及业务失败映射属于各自上下文。
+## 验证
 
-## 当前状态
-
-已完成模块、权限与锁行为测试，并修正 Windows 新建目录默认所有者及阻塞取锁问题。
-Windows 下 8 个测试中 7 个通过、1 个 POSIX 测试跳过，覆盖真实跨进程竞争、关闭后
-重新取锁和已有宽权限目录拒绝。Bootstrap 已迁移并通过 Spring 生命周期与
-模块边界测试；Execution 已复用目录校验与临时文件创建，通过权限变化拒绝、并发及
-故障恢复回归。POSIX 分支仍需对应平台验证。
+在仓库根目录执行：
 
 ```powershell
 mvn -pl linkssh-local-storage -am test
 ```
+
+覆盖受限创建、已有宽权限目录拒绝、跨进程竞争、关闭与重新取锁。Bootstrap 和 Execution
+各自验证实际装配与权限变化后的拒绝，不以工具测试替代调用链验证。进度与证据统一见[项目规划](../PROJECT_PLAN.md)。

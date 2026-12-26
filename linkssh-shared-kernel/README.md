@@ -22,4 +22,20 @@
 
 ## 依赖规则
 
-该模块不依赖其他 LinkSSH 模块，也不依赖应用框架。
+该模块不依赖其他 LinkSSH 模块。Spring Modulith API 仅用于模块和 Named Interface
+元数据，领域原语不依赖应用框架或外部 SDK。
+
+模块根包为 `com.lavyoung.ai.linkssh.shared`，`DomainEvent` 位于公开的 `event`
+包。不按技术分类扩张为 `common` 或 `utils`，只有真实跨上下文且语义稳定的
+领域原语才进入本模块。
+
+## 验证
+
+在仓库根目录执行：
+
+```powershell
+mvn -pl linkssh-shared-kernel -am test
+```
+
+完整模块与分层检查使用根目录 `mvn clean verify`。范围及迭代安排见
+[项目规划](../PROJECT_PLAN.md)。

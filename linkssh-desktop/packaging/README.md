@@ -74,8 +74,8 @@ runtime/ 与 EXE 的相对位置。纯客户端不含 Java 后端、Runtime 或 
 不要把密码或令牌放入此 URL。
 
 便携在这里指免 LinkSSH 安装、解压运行。Windows 仍需 WebView2 Runtime，数据
-和配置仍使用系统应用目录，不随 EXE 或 U 盘迁移。当前产物未签名；真实窗口及
-后端认证联合验收仍遵循下文边界。
+和配置仍使用系统应用目录，不随 EXE 或 U 盘迁移。当前产物未签名；运行及
+后端认证验收边界见下文。
 
 脚本复用受控 package 入口完成编译，仅按白名单整理 EXE、对应资源与说明，
 不复制整个 target，不包含开发数据库、凭据、缓存或准备历史。整理过程拒绝
@@ -125,44 +125,21 @@ JAR 必须来自当前 Maven 后端构建，Runtime 应由 Java 21 的 jlink 流
 为空，即便工作区已经准备上述输入资源，也不会包含它们。纯客户端不包含 SQLite
 JDBC，因为 Java 后端制品完全不在其资源清单内。
 
-## 当前实现边界
+## 验收与限制
 
-构建选择、资源清单、条件编译、构建守卫与预检已实现。Tauri 的进程装配、就绪
-读取、Endpoint 和临时认证适配已手写，分层专项通过，但未实际联合启动窗口和
-真实 Java 后端，不能把编译或打包成功视为完整应用已可用。
-纯客户端外部 URL 配置与统一请求层已接入；远程身份认证尚未实现，不新增模式
-设置页。现有 VITE_API_BASE_URL 仅用于浏览器开发环境。
+打包脚本校验制品类型、输入资源和文件完整性，不启动应用窗口或业务后端。构建或哈希校验通过不能替代真实运行验收。已有 ZIP
+不随源码更新；后端变更后须重新执行 `prepare:bundled`，再执行 `portable:bundled`。
 
-当前教程准备真实输入资源。首个 jlink 镜像使用 java.se、jdk.crypto.ec、
-jdk.unsupported、jdk.charsets、jdk.zipfs，去掉调试信息、头文件与手册并压缩。
-这是优先验证运行的模块基线，不是经过验证的最小模块集；Runtime 内实际
-SQLite/JNA/SSH 加载及完整依赖仍需真实验收。准备时只更新清单管理的输出，不覆盖未知资源或删除数据，
-不通过手动 java -jar 绕过受控启动输入。打包 Origin/CSP 与真实 HTTP 验证仍待进行。
+Windows 一体版的真实窗口、主机列表、受控认证和无活动 SSH 任务时的正常退出已有验收。正常退出通过受控 stdin 请求，Java
+优雅关闭、进程及端口退出，凭据目录锁可重新取得。SQLite 使用 SQLiteDataSource，不以 Hikari
+关闭日志作为验收条件。证据与功能范围统一见[项目规划](../../PROJECT_PLAN.md)
+和 [SSH 连接验收](../../docs/development/ssh-connection-acceptance.md)。
 
-后续已补齐 Windows 打包页面 Origin，并在 tauri.bundled.conf.json 声明一体版
-CSP。受控 `npm run package:bundled -- --debug --no-bundle --ci` 构建通过，
-五十四项 Node 测试、十二项打包验证及两种 feature 检查通过；尚未实测 WebView
-拦截或真实 HTTP。旧 ZIP 不随源码更新，需依次运行 prepare:bundled 和
-portable:bundled 才包含新的后端来源配置与前端 CSP。纯客户端 CSP 单独验收。
+尚需独立验收：活动终端停机排空、崩溃恢复、无开发 JDK 环境、完整安装器、纯客户端远程认证/CSP，以及 macOS 等平台制品。Windows
+成功不能代替跨平台结论，普通退出不能代替活动任务关闭。
 
-随后新版一体 ZIP（1c1cc0f5-2c3b-47a1-8ede-232df265f4b3）已更新并核验包内
-Origin、EXE/JAR 及全部文件哈希。用户确认真实窗口和主机列表刷新可用；助手
-独立启动并记录父子进程，确认 Java 只监听 127.0.0.1，正常关闭窗口后桌面、
-Java 子进程和监听端口均退出。该验收未覆盖 CSP 攻击拦截或会话轮换，当前退出
-回收仍由 kill/wait 兜底，不将其视为 Java 优雅关闭验收。
-
-本机已成功构建 Windows x64 两种 Release 便携 ZIP：client 为 4 个文件、
-1,908,237 字节，bundled 为 186 个文件、76,440,973 字节；逐文件与整包哈希均
-通过，纯客户端无后端资源。一体版复制后的 Runtime 执行 java -version 返回
-21.0.4。便携八项专项、npm test 五十四项、package:verify 十二项及两种 Cargo
-feature 检查通过。未启动窗口或业务后端；完整安装器、其他平台和无 JDK 环境
-按各自发布验收执行。
-
-后续新版一体 ZIP（28059acd-db1e-417a-bd7e-c68074cb1d66）已包含受控 stdin
-关闭协议，并完成真实正常关窗验收：REQUESTED、Web 服务优雅关闭日志、桌面/
-Java 零退出码，无超时强杀，进程和端口清除。SQLite 文件及凭据目录锁退出后可
-重新取得。数据源使用 SQLiteDataSource，不应以 Hikari 关闭日志作为验收条件。
-此结果覆盖无活动 SSH 任务的正常关闭；长任务排空、会话轮换和崩溃恢复另行验收。
+首个 jlink 镜像包含 `java.se`、`jdk.crypto.ec`、`jdk.unsupported`、`jdk.charsets`、`jdk.zipfs`，这是运行验证基线，不是已证明的最小模块集合。Runtime
+必须保留 SSH、SQLite 和 JNA 所需资源，发布时检查实际加载，不通过手动 java -jar 绕过受控初始化。
 
 ## 检查
 

@@ -1,36 +1,29 @@
 # LinkSSH Governance
 
-该模块负责 LinkSSH 中远程操作的风险治理、授权判断和人工审批。
+`linkssh-governance` 是远程操作风险分级、授权与人工审批的所属上下文。已提供公开值类型 `RiskLevel`
+；执行意图、策略、审批及授权用例尚未实现。详细范围见[项目规划](../PROJECT_PLAN.md)。
 
-## 核心职责
+## 公开 API 与目录
 
-- 对待执行操作进行风险分级
-- 判断操作是否允许自动执行
-- 为敏感操作创建人工审批请求
-- 校验审批是否与用户、主机、命令参数和有效期匹配
-- 阻止模型或调用方绕过治理流程
+根包 `com.lavyoung.ai.linkssh.governance` 包含 `RiskLevel` 和模块声明。风险等级为
+LOW、MEDIUM、HIGH、CRITICAL，使用明确严重程度值比较，不依赖枚举 ordinal。风险等级本身不决定是否允许执行或是否需要审批。
 
-## 规划中的领域概念
+内部领域、应用和基础设施实现随真实用例进入 `internal`，不提前创建 ExecutionIntent、ExecutionPolicy、ApprovalRequest
+等空模型。其他模块只能依赖根包公开契约。
 
-- `RiskLevel`：操作风险等级
-- `ExecutionIntent`：等待评估的执行意图
-- `ExecutionPolicy`：风险判断规则
-- `ApprovalRequest`：人工审批请求
-- `ApprovalDecision`：审批结果
-- `AuthorizationScope`：授权范围
+## 依赖与约束
 
-以上类型将在实际业务用例出现时逐步创建，本阶段不提前生成空模型。
+依赖 Shared Kernel；Spring Modulith API 仅用于模块元数据。领域规则不依赖 SSH、AI、数据库或 Web 框架，不反向依赖
+Host、Execution 或 Agent。
 
-## 公开边界
+模型命令必须在可信应用代码中重新授权，不能只依据风险枚举直接执行。高风险审批应绑定用户、主机、完整命令参数、工具版本与有效期，过期或目标变化后不得复用。治理结果不包含秘密正文，审计记录治理事实但不决定是否放行。
 
-其他模块只能通过 Governance 公开 API 提交执行意图并获取治理决策，不得访问 `internal` 包。
+## 验证
 
-## 依赖规则
+在仓库根目录执行：
 
-该模块：
+```powershell
+mvn -pl linkssh-governance -am test
+```
 
-- 可以依赖 `linkssh-shared-kernel`
-- 不依赖 `linkssh-host`
-- 不依赖 `linkssh-execution`
-- 不依赖 `linkssh-agent`
-- 不依赖 SSH、AI、数据库或 Web 框架
+类型测试验证风险顺序和参数规则；完整模块边界使用根目录 `mvn clean verify`。审批与策略能力须在相应用例实现后单独验收。

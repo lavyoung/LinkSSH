@@ -1,9 +1,5 @@
 # LinkSSH Host
 
-> ADR-0009 离线配置适配已完成，真实 SQLite 与全仓构建验证通过。当前未发布基线
-> 按用户要求直接重写 V1；已执行旧 V1 的开发库需显式重建或切换全新目录。
-> 不提供旧接口或旧指纹兼容，不自动删除数据库或凭据。
-
 `linkssh-host` 是主机管理限界上下文，负责保存主机身份、SSH 连接配置、凭据引用
 和已经确认的主机公钥指纹。它不建立或持有 SSH 会话，也不保存密码、私钥正文和
 瞬时连接状态。
@@ -24,10 +20,9 @@
 普通创建与更新只接收名称和 `SshEndpoint`，不关联凭据或直接授予服务器信任。
 凭据关联通过 `associateCredential` 独立写用例，核对录入时的目标快照，同引用
 重复关联幂等，其他已有引用不被覆盖；不接收密码正文，也不自动授予主机信任。
-既有门面及应用服务已增加 `confirmHostKey`，核对探测时的配置快照、
-首次保存信任、相同信任幂等并拒绝覆盖不同信任。新增八个应用/事务测试、Host
-全部 97 项测试通过；事务替身只验证写事务与回滚请求。后续 Execution
-编排先验证并消费短期确认记录，HTTP 不直接提交可信指纹，不提前开放路由。
+`confirmHostKey` 核对探测时的配置快照，首次保存信任、相同信任幂等并拒绝覆盖
+不同信任。Execution 先验证并消费短期确认记录，再调用该门面；HTTP 不直接提交
+可信指纹。事务测试中的替身仅验证事务声明与回滚请求，不代替数据库行为验证。
 详情只包含配置和派生准备状态；连接用例通过 `prepareConnection` 查询同一配置
 快照的完整目标或缺少条件，主机不存在返回空结果。准备齐备不等于服务器可达、
 凭据存储可用或认证成功。`HostKeyTrust` 保持在 Host 内部领域边界。
@@ -108,6 +103,9 @@ Execution 上下文可以通过公开的 `SshConnectionTarget` 使用主机连�
 Host 聚合的非敏感持久化状态。表中保存 `CredentialReference`，不保存密码、私钥
 或其他凭据正文，也不保存运行中的 SSH Session 状态。
 
+未发布开发基线以当前 V1 为准，早期不同校验和的开发库需显式重建或切换全新
+目录，不自动删除数据库或凭据。这一开发基线处置不作为后续修改已执行迁移的惯例。
+
 - Flyway 迁移使用默认的 `db/migration` 路径。
 - 所有模块共享同一个 Schema History，版本号必须在整个应用中唯一并单调递增。
 - 不使用 `IF NOT EXISTS` 掩盖迁移历史错误。
@@ -133,8 +131,8 @@ HostManagement
 - 运行时通过 WAL 和忙等待超时协调并发写入。独立 Host 的并发保存及写锁释放后
   重试已经由真实文件数据库验证；相同 Host 的竞争修改当前仍是后写覆盖，不具备
   乐观锁语义。
-- 数据库只保存 Host 的非敏感状态和 `CredentialReference`；凭据正文由后续
-  Credential Store Adapter 管理。
+- 数据库只保存 Host 的非敏感状态和 `CredentialReference`；凭据正文由 Execution
+  的 Credential Store Adapter 管理，具体平台范围见该模块说明。
 
 ## 禁止事项
 
@@ -174,3 +172,6 @@ mvn -pl linkssh-host -am "-Dtest=HostApplicationTransactionTest" "-Dsurefire.fai
 ```powershell
 mvn -pl linkssh-host -am "-Dtest=SQLiteHostRepositoryConcurrencyTest" "-Dsurefire.failIfNoSpecifiedTests=false" test
 ```
+
+范围与进度统一见[项目规划](../PROJECT_PLAN.md)，离线配置与首次信任设计见
+[ADR-0009](../docs/adr/0009-host-enrollment-and-first-use-trust.md)。
