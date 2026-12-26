@@ -4,7 +4,29 @@
 `linkssh.ssh.timeouts.terminal-open` 默认 10s，
 `linkssh.ssh.timeouts.terminal-close` 默认 5s，均支持独立部署覆盖并在启动时校验。
 它们用于显式 API 调用，不替代 `linkssh.ssh.terminal.timeouts.close` 的后台资源
-清理预算。Controller 待后续教程接入，当前未开放终端 HTTP 路由。
+清理预算。
+
+`SshTerminalController` 在 `desktop-local` 下提供以下生命周期入口：
+
+- `POST /api/ssh-terminals`：从可信 CallerSession 和已校验的父连接/字符尺寸创建
+  OpenCommand，调用公开终端用例；成功返回 201、终端响应及当前部署地址的 Location。
+- `DELETE /api/ssh-terminals/{terminalId}`：按可信身份调用公开关闭用例，完成或
+  幂等无操作返回 204；仅关闭终端，不断开父 SSH 连接。
+
+错误定义复用 SshHttpProblems，文案来自中英文资源；缓存与认证仍由既有过滤器
+统一保护。当前新增错误码如下（引入版本 0.1.0，尚无废弃版本）：
+
+| 错误码                               | HTTP | 稳定语义                                           |
+|--------------------------------------|------|----------------------------------------------------|
+| EXECUTION.SESSION_NOT_AVAILABLE      | 404  | 父连接不存在、未认证或不属于当前调用者，统一不可用 |
+| EXECUTION.TERMINAL_ALREADY_OPEN      | 409  | 同一父连接已有终端或正在打开，不自动替换           |
+| EXECUTION.TERMINAL_CAPACITY_EXCEEDED | 503  | 终端容量已满，本次未创建终端                       |
+
+旧客户端收到未知错误码使用既有统一兜底；不依赖 message 判断，不自动重放打开请求。
+技术故障不转换为普通业务拒绝，保留 cause/suppressed；中断恢复标记后传播。
+当前只接入生命周期，WS/原生桥接、绑定超时及页面数据传输尚未实现，不能据此
+宣称终端已可交互。未绑定终端的回收须随数据连接所有权一并完成，当前开发阶段
+应显式关闭或由进程停止清理，不将此入口作为完整终端上线验收。
 
 ## 模块职责
 

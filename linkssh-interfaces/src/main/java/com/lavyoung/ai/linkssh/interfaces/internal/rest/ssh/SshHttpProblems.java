@@ -7,6 +7,7 @@ import org.springframework.http.HttpStatus;
  * 集中维护本功能实际使用的错误定义；翻译来自资源，不保存请求状态或响应。
  *
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
+ * @version 0.1.0
  * @since 0.1.0
  */
 public enum SshHttpProblems implements HttpProblemDefinition {
@@ -91,7 +92,22 @@ public enum SshHttpProblems implements HttpProblemDefinition {
     /**
      * 主机已经关联另一份凭据，当前操作不覆盖。
      */
-    CREDENTIAL_ALREADY_CONFIGURED(HttpStatus.CONFLICT, "EXECUTION.CREDENTIAL_ALREADY_CONFIGURED");
+    CREDENTIAL_ALREADY_CONFIGURED(HttpStatus.CONFLICT, "EXECUTION.CREDENTIAL_ALREADY_CONFIGURED"),
+
+    /**
+     * 父连接不可用于打开终端，不泄露具体归属。
+     */
+    SESSION_NOT_AVAILABLE(HttpStatus.NOT_FOUND, "EXECUTION.SESSION_NOT_AVAILABLE"),
+
+    /**
+     * 同一父连接已有终端或正在打开终端。
+     */
+    TERMINAL_ALREADY_OPEN(HttpStatus.CONFLICT, "EXECUTION.TERMINAL_ALREADY_OPEN"),
+
+    /**
+     * 打开中与活动终端共同占用的容量已满。
+     */
+    TERMINAL_CAPACITY_EXCEEDED(HttpStatus.SERVICE_UNAVAILABLE, "EXECUTION.TERMINAL_CAPACITY_EXCEEDED");
 
     private final HttpStatus status;
     private final String code;

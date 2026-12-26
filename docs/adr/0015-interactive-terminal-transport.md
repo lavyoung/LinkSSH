@@ -5,6 +5,10 @@
 - 决策者：LinkSSH Maintainers
 - 关系：遵守 ADR-0005、ADR-0010、ADR-0014，承接教程 1-7 G
 
+> 实施进度：用户已单独授权打开/关闭 HTTP 生命周期入口，现已接入公开终端
+> 用例并完成 MVC 专项验证。该入口为传输方案共用能力，不代表已批准或实现
+> 本 ADR 的 WS/原生桥接方案；绑定超时、数据流与页面仍待后续步骤。
+
 ## 背景
 
 Execution 已提供 SshTerminalManagement 的打开、原始字节输入、带 offset 的
