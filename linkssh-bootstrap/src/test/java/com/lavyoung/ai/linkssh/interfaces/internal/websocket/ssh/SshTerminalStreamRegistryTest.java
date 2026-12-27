@@ -18,7 +18,7 @@ import java.util.concurrent.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * 验证终端流的预留、双索引发布、调用者隔离、关闭执行权与停止协调，不打开真实 SSH 通道。
+ * 验证终端流的预留、双索引发布、打开补偿、调用者隔离、关闭执行权与停止协调，不打开真实 SSH 通道。
  *
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
  * @version 0.1.0
@@ -144,8 +144,142 @@ class SshTerminalStreamRegistryTest {
         assertTrue(registry.findOwned(caller, late.terminalId()).isEmpty());
         assertSame(published, registry.findOwned(caller, first.terminalId()).orElseThrow());
         assertEquals(2, registry.size());
-        assertTrue(registry.release(pending));
+        CloseHandle compensation = registry.beginOpenCompensation(pending, late).orElseThrow();
+        assertFalse(registry.release(pending));
+        assertTrue(registry.completeClose(compensation));
+        assertEquals(1, registry.size());
         assertFalse(registry.release(published));
+    }
+
+    @Test
+    void compensationRequiresTheOriginalOpeningAndMatchingParent() {
+        SshTerminalStreamRegistry registry = new SshTerminalStreamRegistry(1);
+        Reservation stale = reserve(registry);
+        assertTrue(registry.release(stale));
+        Reservation entry = assertInstanceOf(Reservation.class, registry.reserve(caller, stale.sessionId()));
+        Reservation copy = new Reservation(entry.operationId(), caller, entry.sessionId());
+        Opened opened = openedFor(entry);
+        Opened foreign = new Opened(opened.terminalId(), SshSessionId.newId(), opened.size());
+        assertThrows(NullPointerException.class, () -> registry.beginOpenCompensation(null, opened));
+        assertThrows(NullPointerException.class, () -> registry.beginOpenCompensation(entry, null));
+        assertTrue(registry.beginOpenCompensation(stale, opened).isEmpty());
+        assertTrue(registry.beginOpenCompensation(copy, opened).isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> registry.beginOpenCompensation(entry, foreign));
+        assertEquals(Publication.PUBLISHED, registry.publishOpened(entry, opened, ATTACH_NANOS));
+        assertTrue(registry.beginOpenCompensation(entry, openedFor(entry)).isEmpty());
+        assertSame(entry, registry.findOwned(caller, opened.terminalId()).orElseThrow());
+        assertEquals(1, registry.size());
+    }
+
+    @Test
+    void cleanupOnlyRegistrationIsInvisibleToClientsButStillConsumesOneSlot() {
+        SshTerminalStreamRegistry registry = new SshTerminalStreamRegistry(1);
+        Reservation entry = reserve(registry);
+        Opened opened = openedFor(entry);
+        CloseHandle handle = registry.beginOpenCompensation(entry, opened).orElseThrow();
+        assertSame(entry, handle.reservation());
+        assertEquals(opened.terminalId(), handle.terminalId());
+        assertEquals(CloseReason.OPEN_COMPENSATION, assertInstanceOf(CloseAttempt.class, handle.decision()).reason());
+        assertTrue(registry.beginOpenCompensation(entry, opened).isEmpty());
+        assertTrue(registry.beginOpenCompensation(entry, openedFor(entry)).isEmpty());
+        assertTrue(registry.findOwned(caller, opened.terminalId()).isEmpty());
+        assertTrue(registry.beginClose(caller, opened.terminalId()).isEmpty());
+        assertTrue(registry.beginClose(entry, CloseReason.SHUTDOWN).isEmpty());
+        assertTrue(registry.beginClose(entry, CloseReason.ATTACH_TIMEOUT).isEmpty());
+        assertEquals(1, registry.size());
+        assertSame(Rejection.CAPACITY_EXCEEDED, registry.reserve(caller, entry.sessionId()));
+        assertFalse(registry.release(entry));
+        assertTrue(registry.completeClose(handle));
+        assertEquals(0, registry.size());
+        assertTrue(registry.release(reserve(registry)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void indexedTerminalRejectsConflictingCompensationAndPublicationUntilRemoved(boolean cleanupOnly) {
+        SshTerminalStreamRegistry registry = new SshTerminalStreamRegistry(2);
+        Reservation first = reserve(registry);
+        Reservation second = assertInstanceOf(Reservation.class, registry.reserve(UUID.randomUUID(), SshSessionId.newId()));
+        Opened original = openedFor(first);
+        Opened conflict = new Opened(original.terminalId(), second.sessionId(), original.size());
+        CloseHandle owner;
+        if (cleanupOnly) {
+            owner = registry.beginOpenCompensation(first, original).orElseThrow();
+        } else {
+            assertEquals(Publication.PUBLISHED, registry.publishOpened(first, original, ATTACH_NANOS));
+            assertTrue(registry.beginOpenCompensation(second, conflict).isEmpty());
+            assertSame(first, registry.findOwned(caller, original.terminalId()).orElseThrow());
+            owner = registry.beginClose(caller, original.terminalId()).orElseThrow();
+        }
+        assertTrue(registry.beginOpenCompensation(second, conflict).isEmpty());
+        assertEquals(Publication.ALREADY_INDEXED, registry.publishOpened(second, conflict, ATTACH_NANOS));
+        assertTrue(registry.findOwned(second.callerSessionId(), original.terminalId()).isEmpty());
+        assertEquals(2, registry.size());
+        assertTrue(registry.completeClose(owner));
+        assertEquals(Publication.PUBLISHED, registry.publishOpened(second, conflict, ATTACH_NANOS));
+        assertFalse(registry.completeClose(owner));
+        assertTrue(registry.beginOpenCompensation(first, original).isEmpty());
+        assertSame(second, registry.findOwned(second.callerSessionId(), conflict.terminalId()).orElseThrow());
+    }
+
+    @Test
+    void lateTerminalSurvivesFailedCompensationAndOnlyShutdownCanRetryIt() throws Exception {
+        SshTerminalStreamRegistry registry = new SshTerminalStreamRegistry(1);
+        Reservation entry = reserve(registry);
+        Opened late = openedFor(entry);
+        assertSame(entry, registry.beginShutdown().getFirst());
+        assertEquals(Publication.STOPPING, registry.publishOpened(entry, late, ATTACH_NANOS));
+        CloseHandle first = registry.beginOpenCompensation(entry, late).orElseThrow();
+        CloseWaiter waiter = assertInstanceOf(CloseWaiter.class,
+            registry.beginClose(entry, CloseReason.SHUTDOWN).orElseThrow().decision());
+        IllegalStateException failure = new IllegalStateException("Compensation failed");
+        assertTrue(registry.failClose(first, failure));
+        assertFalse(registry.awaitEmpty(0));
+        assertFalse(registry.release(entry));
+        assertTrue(registry.findOwned(caller, late.terminalId()).isEmpty());
+        assertTrue(registry.beginClose(caller, late.terminalId()).isEmpty());
+        assertTrue(registry.beginClose(entry, CloseReason.EXPLICIT).isEmpty());
+        assertTrue(registry.beginOpenCompensation(entry, late).isEmpty());
+        assertEquals(Publication.ALREADY_INDEXED, registry.publishOpened(entry, late, ATTACH_NANOS));
+        Reservation retained = registry.beginShutdown().getFirst();
+        assertSame(entry, retained);
+        CloseHandle retry = registry.beginClose(retained, CloseReason.SHUTDOWN).orElseThrow();
+        assertEquals(CloseReason.SHUTDOWN, assertInstanceOf(CloseAttempt.class, retry.decision()).reason());
+        assertEquals(late.terminalId(), retry.terminalId());
+        assertFalse(registry.completeClose(first));
+        assertEquals(1, registry.size());
+        assertTrue(registry.completeClose(retry));
+        assertTrue(registry.awaitEmpty(0));
+        assertSame(failure, assertThrows(ExecutionException.class, () -> waiter.await(0)).getCause());
+    }
+
+    @Test
+    void publicationAndCompensationCannotBothClaimTheSameOpening() throws Exception {
+        SshTerminalStreamRegistry registry = new SshTerminalStreamRegistry(1);
+        Reservation entry = reserve(registry);
+        Opened opened = openedFor(entry);
+        CyclicBarrier start = new CyclicBarrier(2);
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<Publication> publishing = executor.submit(() -> {
+                start.await(5, TimeUnit.SECONDS);
+                return registry.publishOpened(entry, opened, ATTACH_NANOS);
+            });
+            start.await(5, TimeUnit.SECONDS);
+            Optional<CloseHandle> compensation = registry.beginOpenCompensation(entry, opened);
+            Publication result = publishing.get(5, TimeUnit.SECONDS);
+            assertEquals(1, registry.size());
+            assertFalse(registry.release(entry));
+            if (result == Publication.PUBLISHED) {
+                assertTrue(compensation.isEmpty());
+                assertSame(entry, registry.findOwned(caller, opened.terminalId()).orElseThrow());
+                assertTrue(registry.completeClose(registry.beginClose(caller, opened.terminalId()).orElseThrow()));
+            } else {
+                assertEquals(Publication.ALREADY_INDEXED, result);
+                assertTrue(registry.findOwned(caller, opened.terminalId()).isEmpty());
+                assertTrue(registry.completeClose(compensation.orElseThrow()));
+            }
+        }
+        assertEquals(0, registry.size());
     }
 
     @Test
@@ -518,7 +652,10 @@ class SshTerminalStreamRegistryTest {
             } else {
                 assertEquals(Publication.STOPPING, result);
                 assertTrue(registry.findOwned(caller, opened.terminalId()).isEmpty());
-                assertTrue(registry.release(entry));
+                CloseHandle compensation = registry.beginOpenCompensation(entry, opened).orElseThrow();
+                assertFalse(registry.release(entry));
+                assertTrue(registry.completeClose(compensation));
+                assertTrue(registry.awaitEmpty(0));
             }
         }
     }

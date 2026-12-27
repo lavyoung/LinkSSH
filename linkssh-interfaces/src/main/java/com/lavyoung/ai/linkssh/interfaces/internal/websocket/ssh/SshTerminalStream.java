@@ -54,6 +54,13 @@ final class SshTerminalStream {
      * 禁止直接写入普通日志或对外响应。</p>
      */
     private Throwable cleanupFailure;
+    /**
+     * 当前终端是否仅供内部补偿清理。
+     *
+     * <p>尚未发布的终端不得参与客户端绑定，
+     * 即使后续发生清理重试，也不能恢复为可交互终端。</p>
+     */
+    private boolean cleanupOnly;
 
     /**
      * 根据打开预留创建终端流。
@@ -93,6 +100,15 @@ final class SshTerminalStream {
     }
 
     /**
+     * 判断当前终端是否仅供内部补偿清理。
+     *
+     * @return 仅允许内部清理时返回 true
+     */
+    boolean cleanupOnly() {
+        return cleanupOnly;
+    }
+
+    /**
      * 接收实际终端打开结果并进入等待绑定状态。
      *
      * @param opened       Execution 返回的成功打开结果
@@ -103,15 +119,7 @@ final class SshTerminalStream {
      * @throws IllegalStateException    当流已离开打开状态时抛出
      */
     void markOpened(SshTerminalManagement.Opened opened, long nowNanos, long timeoutNanos) {
-        Objects.requireNonNull(opened, "Opened terminal must not be null");
-
-        if (state != OPENING) {
-            throw new IllegalStateException("Terminal stream is not opening");
-        }
-
-        if (!reservation.sessionId().equals(opened.sessionId())) {
-            throw new IllegalArgumentException("SSH session id does not match reservation");
-        }
+        requireOpeningResult(opened);
 
         if (timeoutNanos <= 0) {
             throw new IllegalArgumentException("Attach timeout must be positive");
@@ -121,6 +129,49 @@ final class SshTerminalStream {
         this.attachStartedNanos = nowNanos;
         this.attachTimeoutNanos = timeoutNanos;
         this.state = WAITING_ATTACH;
+    }
+
+    /**
+     * 接收无法发布的终端并直接进入补偿清理。
+     *
+     * <p>注册表须在同一把锁内提前核对原始预留，
+     * 并确认终端标识未被其他流占用。
+     * 补偿终端不进入等待绑定阶段。</p>
+     *
+     * @param opened 本次操作已经取得但未发布的终端
+     * @return 首轮补偿清理的独占执行权
+     * @throws NullPointerException     当打开结果为空时抛出
+     * @throws IllegalStateException    当流已离开打开阶段时抛出
+     * @throws IllegalArgumentException 当父连接不匹配时抛出
+     */
+    CloseAttempt beginOpenCompensation(SshTerminalManagement.Opened opened) {
+        requireOpeningResult(opened);
+
+        terminalId = opened.terminalId();
+        cleanupOnly = true;
+
+        return startClose(CloseReason.OPEN_COMPENSATION);
+    }
+
+    /**
+     * 校验终端打开结果是否属于当前打开操作。
+     *
+     * <p>正常发布和补偿清理共享该校验。
+     * 校验完成前不得修改当前流状态。</p>
+     *
+     * @param opened Execution 返回的终端打开结果
+     * @throws NullPointerException     当打开结果为空时抛出
+     * @throws IllegalStateException    当流已离开打开状态时抛出
+     * @throws IllegalArgumentException 当父连接不匹配时抛出
+     */
+    private void requireOpeningResult(SshTerminalManagement.Opened opened) {
+        Objects.requireNonNull(opened, "Opened terminal must not be null");
+        if (state != OPENING) {
+            throw new IllegalStateException("Terminal stream is not opening");
+        }
+        if (!reservation.sessionId().equals(opened.sessionId())) {
+            throw new IllegalArgumentException("SSH session id does not match reservation");
+        }
     }
 
     /**
@@ -147,6 +198,12 @@ final class SshTerminalStream {
     Optional<CloseDecision> beginClose(CloseReason reason, long nowNanos) {
         Objects.requireNonNull(reason, "Stream close reason must not be null");
 
+        // 第一部分保证首次补偿必须通过 beginOpenCompensation() 取得真实打开结果。
+        // 第二部分限制未发布终端的后续清理来源。本次选择只允许停机流程重试，因为客户端从未取得该终端的可用登记。
+        if (reason == CloseReason.OPEN_COMPENSATION || (cleanupOnly && reason != CloseReason.SHUTDOWN)) {
+            return Optional.empty();
+        }
+
         switch (state) {
             case CLOSING -> {
                 return Optional.of(closeAttempt.waiter());
@@ -169,10 +226,23 @@ final class SshTerminalStream {
             }
         }
 
+        return Optional.of(startClose(reason));
+    }
+
+    /**
+     * 为已经取得关闭资格的请求创建独立执行权。
+     *
+     * <p>调用方负责校验当前状态及触发条件。
+     * 每轮关闭均使用独立的共享结果。</p>
+     *
+     * @param reason 本轮首次关闭原因
+     * @return 本轮独占的关闭执行权
+     */
+    private CloseAttempt startClose(CloseReason reason) {
         closeAttempt = new CloseAttempt(reason);
         state = CLOSING;
 
-        return Optional.of(closeAttempt);
+        return closeAttempt;
     }
 
     /**
@@ -253,7 +323,12 @@ final class SshTerminalStream {
         /**
          * 应用停止。
          */
-        SHUTDOWN
+        SHUTDOWN,
+
+        /**
+         * 已取得终端打开结果，但无法完成发布。
+         */
+        OPEN_COMPENSATION
     }
 
     /**

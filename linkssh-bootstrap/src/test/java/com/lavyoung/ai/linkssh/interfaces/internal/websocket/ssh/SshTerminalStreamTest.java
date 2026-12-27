@@ -20,7 +20,7 @@ import static com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTermi
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * 验证终端流打开、绑定期限、关闭执行权、清理结果与等待方隔离，状态转换使用可控的纳秒读数。
+ * 验证终端流打开、未发布终端补偿、绑定期限、关闭执行权与等待方隔离，状态转换使用可控的纳秒读数。
  *
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
  * @version 0.1.0
@@ -80,6 +80,101 @@ class SshTerminalStreamTest {
         assertEquals(opened.terminalId(), stream.terminalId().orElseThrow());
         assertTrue(stream.isAttachExpired(110));
         assertEquals(WAITING_ATTACH, stream.state());
+    }
+
+    @Test
+    void invalidCompensationCannotClaimAnOpeningOrPreventNormalPublication() {
+        assertThrows(NullPointerException.class, () -> stream.beginOpenCompensation(null));
+        assertStillOpening();
+        Opened foreign = openedFor(SshSessionId.newId());
+        assertThrows(IllegalArgumentException.class, () -> stream.beginOpenCompensation(foreign));
+        assertStillOpening();
+        stream.markOpened(opened, 100, 10);
+        assertFalse(stream.cleanupOnly());
+        assertEquals(WAITING_ATTACH, stream.state());
+        assertEquals(opened.terminalId(), stream.terminalId().orElseThrow());
+    }
+
+    @Test
+    void publishedTerminalCannotBeReclassifiedAsAnUnpublishedCandidate() {
+        stream.markOpened(opened, 100, 10);
+        assertTrue(stream.beginClose(CloseReason.OPEN_COMPENSATION, 101).isEmpty());
+        assertThrows(IllegalStateException.class, () -> stream.beginOpenCompensation(opened));
+        assertThrows(IllegalStateException.class, () -> stream.beginOpenCompensation(openedFor(parent)));
+        assertFalse(stream.cleanupOnly());
+        assertEquals(opened.terminalId(), stream.terminalId().orElseThrow());
+        assertEquals(WAITING_ATTACH, stream.state());
+        assertTrue(stream.isAttachExpired(110));
+        CloseAttempt normal = startClose(CloseReason.EXPLICIT, 110);
+        assertTrue(stream.beginClose(CloseReason.OPEN_COMPENSATION, 111).isEmpty());
+        assertTrue(stream.markClosed(normal));
+    }
+
+    @Test
+    void compensationSkipsBindingAndDuplicateResultsCannotReplaceItsTerminal() throws Exception {
+        CloseAttempt owner = stream.beginOpenCompensation(opened);
+        assertEquals(CloseReason.OPEN_COMPENSATION, owner.reason());
+        assertEquals(CLOSING, stream.state());
+        assertTrue(stream.cleanupOnly());
+        assertFalse(stream.isAttachExpired(Long.MAX_VALUE));
+        Opened replacement = openedFor(parent);
+        assertThrows(IllegalStateException.class, () -> stream.beginOpenCompensation(opened));
+        assertThrows(IllegalStateException.class, () -> stream.beginOpenCompensation(replacement));
+        assertThrows(IllegalStateException.class, () -> stream.markOpened(replacement, 100, 10));
+        assertSame(reservation, stream.reservation());
+        assertEquals(opened.terminalId(), stream.terminalId().orElseThrow());
+        CloseWaiter shutdown = waiter(CloseReason.SHUTDOWN);
+        assertTrue(stream.markClosed(owner));
+        assertTrue(owner.succeed());
+        shutdown.await(0);
+        assertEquals(CLOSED, stream.state());
+        assertThrows(IllegalStateException.class, () -> stream.beginOpenCompensation(opened));
+        assertTrue(stream.beginClose(CloseReason.SHUTDOWN, 111).isEmpty());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = CloseReason.class, mode = EnumSource.Mode.EXCLUDE, names = "SHUTDOWN")
+    void onlyShutdownCanJoinOrRetryCompensation(CloseReason disallowed) {
+        CloseAttempt owner = stream.beginOpenCompensation(opened);
+        assertTrue(stream.beginClose(disallowed, 100).isEmpty());
+        IllegalStateException failure = new IllegalStateException("Compensation failed");
+        assertTrue(stream.markCleanupFailed(owner, failure));
+        assertTrue(stream.beginClose(disallowed, 101).isEmpty());
+        assertTrue(owner.fail(failure));
+        assertTrue(stream.beginClose(disallowed, 102).isEmpty());
+        assertEquals(CLEANUP_FAILED, stream.state());
+        assertSame(failure, stream.cleanupFailure().orElseThrow());
+        CloseAttempt retry = startClose(CloseReason.SHUTDOWN, 103);
+        assertTrue(stream.beginClose(disallowed, 104).isEmpty());
+        assertTrue(stream.markClosed(retry));
+    }
+
+    @Test
+    void shutdownWaitsForCompensationFailurePublicationAndRetriesOnlyTheOriginalCandidate() throws Exception {
+        CloseAttempt first = stream.beginOpenCompensation(opened);
+        CloseWaiter originalWaiter = waiter(CloseReason.SHUTDOWN);
+        IllegalStateException failure = new IllegalStateException("Unconfirmed cleanup");
+        assertTrue(stream.markCleanupFailed(first, failure));
+        CloseWaiter beforeNotification = waiter(CloseReason.SHUTDOWN);
+        assertThrows(TimeoutException.class, () -> beforeNotification.await(0));
+        assertTrue(first.fail(failure));
+
+        CloseAttempt retry = startClose(CloseReason.SHUTDOWN, 111);
+        assertNotSame(first, retry);
+        assertEquals(CloseReason.SHUTDOWN, retry.reason());
+        assertFalse(stream.markClosed(first));
+        assertFalse(stream.markCleanupFailed(first, new IllegalStateException("Late callback")));
+        assertTrue(stream.cleanupOnly());
+        assertSame(reservation, stream.reservation());
+        assertEquals(opened.terminalId(), stream.terminalId().orElseThrow());
+        assertSame(failure, stream.cleanupFailure().orElseThrow());
+        CloseWaiter retryWaiter = waiter(CloseReason.SHUTDOWN);
+        assertTrue(stream.markClosed(retry));
+        assertTrue(retry.succeed());
+        retryWaiter.await(0);
+        assertTrue(stream.cleanupFailure().isEmpty());
+        assertSame(failure, assertThrows(ExecutionException.class, () -> originalWaiter.await(0)).getCause());
+        assertSame(failure, assertThrows(ExecutionException.class, () -> beforeNotification.await(0)).getCause());
     }
 
     @Test
@@ -337,6 +432,7 @@ class SshTerminalStreamTest {
     private void assertStillOpening() {
         assertSame(reservation, stream.reservation());
         assertEquals(OPENING, stream.state());
+        assertFalse(stream.cleanupOnly());
         assertTrue(stream.terminalId().isEmpty());
         assertFalse(stream.isAttachExpired(Long.MAX_VALUE));
     }

@@ -34,7 +34,10 @@ final class SshTerminalStreamRegistry {
     private final Map<UUID, SshTerminalStream> byOperation = new HashMap<>();
 
     /**
-     * 已发布终端的反向索引，与操作索引持有同一个流。
+     * 终端反向索引，与操作索引持有同一个流对象。
+     *
+     * <p>同时包含正常发布终端及仅供内部补偿清理的终端。
+     * 客户端访问时必须额外检查终端的可见性。</p>
      */
     private final Map<SshTerminalId, SshTerminalStream> byTerminal = new HashMap<>();
 
@@ -124,11 +127,45 @@ final class SshTerminalStreamRegistry {
     }
 
     /**
-     * 根据终端标识查找属于当前调用者的流预留。
+     * 登记由本次打开操作取得但无法正常发布的终端。
+     *
+     * <p>补偿登记复用原始操作预留及流额度，不创建新的预留。
+     * 应用进入停止阶段后，仍然允许接收已经打开的终端进行清理。
+     * 实际资源回收由执行方在注册表锁外完成。</p>
+     *
+     * @param reservation 仍处于 OPENING 阶段的原始预留
+     * @param opened      本次 Execution 调用交付的终端
+     * @return 补偿清理执行句柄，标识冲突或预留失效时为空
+     * @throws NullPointerException     当预留或打开结果为空时抛出
+     * @throws IllegalArgumentException 当待接收结果的父连接不匹配时抛出
+     */
+    synchronized Optional<CloseHandle> beginOpenCompensation(Reservation reservation, SshTerminalManagement.Opened opened) {
+        Objects.requireNonNull(reservation, "Stream reservation must not be null");
+        Objects.requireNonNull(opened, "Opened terminal must not be null");
+
+        SshTerminalId terminalId = opened.terminalId();
+        if (byTerminal.containsKey(terminalId)) {
+            return Optional.empty();
+        }
+        Optional<SshTerminalStream> current = findOpening(reservation);
+        if (current.isEmpty()) {
+            return Optional.empty();
+        }
+        SshTerminalStream stream = current.orElseThrow();
+        SshTerminalStream.CloseAttempt attempt = stream.beginOpenCompensation(opened);
+        byTerminal.put(terminalId, stream);
+        return Optional.of(new CloseHandle(reservation, terminalId, attempt));
+    }
+
+    /**
+     * 查询属于当前调用者的已发布终端流。
+     *
+     * <p>仅供内部补偿清理的终端不对客户端可见。
+     * 未知终端、归属不符及补偿终端统一返回空结果。</p>
      *
      * @param callerSessionId 可信调用者会话
-     * @param terminalId      目标终端
-     * @return 属于当前调用者的预留，未知或归属不符时均为空
+     * @param terminalId      目标终端标识
+     * @return 当前调用者可访问的流预留，不可访问时为空
      * @throws NullPointerException 当任一标识为空时抛出
      */
     synchronized Optional<Reservation> findOwned(UUID callerSessionId, SshTerminalId terminalId) {
@@ -136,6 +173,7 @@ final class SshTerminalStreamRegistry {
         Objects.requireNonNull(terminalId, "Terminal id must not be null");
 
         return Optional.ofNullable(byTerminal.get(terminalId))
+            .filter(stream -> !stream.cleanupOnly())
             .map(SshTerminalStream::reservation)
             .filter(entry -> entry.callerSessionId().equals(callerSessionId));
     }
@@ -173,7 +211,7 @@ final class SshTerminalStreamRegistry {
             return Optional.empty();
         }
 
-        Optional<SshTerminalStream> current = findPublished(reservation);
+        Optional<SshTerminalStream> current = findIndexed(reservation);
         if (current.isEmpty()) {
             return Optional.empty();
         }
@@ -228,7 +266,7 @@ final class SshTerminalStreamRegistry {
             return false;
         }
         synchronized (this) {
-            Optional<SshTerminalStream> current = findPublished(handle.reservation());
+            Optional<SshTerminalStream> current = findIndexed(handle.reservation());
             if (current.isEmpty()) {
                 return false;
             }
@@ -305,11 +343,14 @@ final class SshTerminalStreamRegistry {
     /**
      * 在注册表锁内复核原始预留及终端双索引。
      *
+     * <p>包含正常发布终端和仅供内部清理的终端。
+     * 本方法仅验证登记一致性，不提供客户端访问授权。</p>
+     *
      * @param reservation 原始打开预留
-     * @return 已发布的终端流，预留失效或尚未发布时为空
+     * @return 已建立双索引的流，预留失效或尚未取得终端时为空
      * @throws IllegalStateException 当两个索引指向不同的流时抛出
      */
-    private Optional<SshTerminalStream> findPublished(Reservation reservation) {
+    private Optional<SshTerminalStream> findIndexed(Reservation reservation) {
         Optional<SshTerminalStream> current = findCurrent(reservation);
         Optional<SshTerminalId> id = current.flatMap(SshTerminalStream::terminalId);
 
