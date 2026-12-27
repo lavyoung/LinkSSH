@@ -6,14 +6,20 @@ WebSocket、SSE 尚未实现。实时终端实施约束见 [ADR-0016](../docs/ad
 ## 公开边界与目录
 
 根包 `com.lavyoung.ai.linkssh.interfaces` 公开 `HttpProblemDefinition`、`HttpProblems`、`LocalApiHttpProblems`，供 MVC 和
-Bootstrap 前置过滤器共用。实现位于 `internal.rest`：
+Bootstrap 前置过滤器共用。入站适配代码位于模块内部。
 
 ```text
-internal.rest
-├── host/          # 主机 Controller 与 request/response DTO
-├── ssh/           # 凭据、主机信任、会话、终端 Controller 及 DTO
-└── support/       # 问题响应、I18n、身份解析与协议异常映射
+internal/
+├── rest/
+│   ├── host/      # 主机 Controller 与 request/response DTO
+│   ├── ssh/       # 凭据、主机信任、会话、终端 Controller 及 DTO
+│   └── support/   # 问题响应、I18n、身份解析与协议异常映射
+└── websocket/ssh/ # 终端流预留、双索引和绑定期限判断
 ```
+
+根包还公开 `CallerSessionValidity`，供长连接按可信会话标识重复检查有效性，
+由认证装配方提供实现。它不接收令牌、不执行首次认证或主机授权；本地实现复用
+Bootstrap 的现有会话对象，长连接调用与失效回收尚未接入。
 
 依赖 Host、Execution、Governance、Agent、Audit 的公开 API。Controller 不访问 Repository、数据库、SSH Client 或模型
 SDK，不承载风险规则。协议及框架类型不进入业务模块，领域实体不直接作为传输 DTO。
@@ -82,8 +88,12 @@ CRUD 基类。
 终端拒绝包括父连接不可用 404（`EXECUTION.SESSION_NOT_AVAILABLE`）、重复打开 409（`EXECUTION.TERMINAL_ALREADY_OPEN`）、容量耗尽
 503（`EXECUTION.TERMINAL_CAPACITY_EXCEEDED`）；不可用响应不泄漏其他调用者的资源。
 
-终端 HTTP 路由仅提供生命周期，尚无数据流绑定和未绑定超时回收，应显式关闭或由进程停止清理，不能作为完整交互终端上线入口。ADR-0016
-约定后续由流服务统一 HTTP/WS 生命周期，Execution 保持实际通道所有权；原生桥接和页面消费确认仍待实现。
+`SshTerminalStreamRegistry` 按 `operationId` 统计传输额度，按 `terminalId` 反查同一条流。
+流归属检查只决定能否访问该流。真实终端的访问权限、父连接占位、通道清理和终端额度由
+[Execution](../linkssh-execution/README.md) 管理。传输层仅通过 `SshTerminalManagement` 请求关闭终端。
+
+当前 HTTP 入口直接调用终端用例，尚未接入流登记、WebSocket 绑定和未绑定超时回收。
+应显式关闭终端或由进程停止清理。流收尾条件见 [ADR-0016 第 3 节](../docs/adr/0016-terminal-stream-ownership-and-flow-control.md)。
 
 ## 验证
 

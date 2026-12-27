@@ -47,6 +47,10 @@ Tauri 启动 Java 子进程后，通过 stdin 发送固定初始化帧；后端�
 30 分钟，不自动续期。本地过滤器校验环回来源、Host、精确 Origin、CORS 和 Bearer，将可信身份包装为 Principal，并统一设置
 `no-store`。环回监听本身不能替代认证。
 
+`LinkSshLocalApiSession` 同时实现公开的 `CallerSessionValidity`，现有 Bean 可按
+该接口注入。认证与有效性检查共用时钟、固定到期时间及同步关闭状态，过期清除
+摘要且不因时钟回退恢复；检查不续期、不替代主机授权。终端流尚未调用此能力。
+
 应用就绪后，stdout 发布实际端口的二进制帧，普通日志写入 stderr。关闭时读取受控关闭帧；父进程退出导致输入结束时也触发资源回收。Java/Rust
 协议及合成样本见[协议契约](../docs/contracts/README.md)，不得在 stdout 混入普通业务日志。
 

@@ -1,8 +1,10 @@
 package com.lavyoung.ai.linkssh.configuration;
 
+import com.lavyoung.ai.linkssh.interfaces.CallerSessionValidity;
 import com.lavyoung.ai.linkssh.session.LinkSshLocalApiSession;
 import com.lavyoung.ai.linkssh.session.LinkSshLocalApiSessionInput;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 import org.springframework.beans.factory.BeanCreationException;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Bean;
@@ -11,6 +13,8 @@ import org.springframework.context.annotation.Configuration;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.net.SocketTimeoutException;
 import java.time.Clock;
 import java.time.Duration;
@@ -25,13 +29,19 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.times;
 
-/** 验证会话初始化与资源销毁；只替换输入来源，不读取或关闭真实 System.in。 */
+/**
+ * 验证会话初始化、接口注入与销毁，只替换输入来源，不访问真实 System.in。
+ *
+ * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
+ * @version 0.1.0
+ */
 class LinkSshLocalApiSessionConfigurationTest {
 
     @Test
     void shouldNotCreateStartupResourcesWithoutDesktopLocalProfile() {
-        try (var context = new AnnotationConfigApplicationContext(LinkSshLocalApiSessionConfiguration.class)) {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext(LinkSshLocalApiSessionConfiguration.class)) {
             assertTrue(context.getBeansOfType(LinkSshLocalApiSession.class).isEmpty());
+            assertTrue(context.getBeansOfType(CallerSessionValidity.class).isEmpty());
             assertFalse(context.containsBean("linkSshLocalApiSessionInput"));
         }
     }
@@ -40,9 +50,10 @@ class LinkSshLocalApiSessionConfigurationTest {
     void shouldInitializeEagerSingletonAndDestroySessionBeforeInput() throws Exception {
         byte[] frame = frame();
         byte[] token = Arrays.copyOfRange(frame, 5, 37);
-        var input = new TrackingInput(frame);
+        TrackingInput input = new TrackingInput(frame);
         LinkSshLocalApiSession session;
-        try (var context = context(input)) {
+        UUID identity;
+        try (AnnotationConfigApplicationContext context = context(input)) {
             context.registerBean("unrelatedInput", InputStream.class, InputStream::nullInputStream);
             context.refresh();
             assertEquals(37, input.position());
@@ -51,7 +62,12 @@ class LinkSshLocalApiSessionConfigurationTest {
             input.session = session;
             assertSame(session, context.getBean("linkSshLocalApiSession"));
             assertEquals(1, context.getBeansOfType(LinkSshLocalApiSession.class).size());
-            assertTrue(authenticate(session, token).isPresent());
+            identity = authenticate(session, token).orElseThrow();
+            CallerSessionValidity validity = context.getBean(CallerSessionValidity.class);
+            assertSame(session, validity);
+            assertEquals(1, context.getBeansOfType(CallerSessionValidity.class).size());
+            assertTrue(validity.isActive(identity));
+            assertFalse(validity.isActive(UUID.randomUUID()));
             assertEquals(0, input.closeCount);
         } finally {
             Arrays.fill(frame, (byte) 0);
@@ -60,6 +76,7 @@ class LinkSshLocalApiSessionConfigurationTest {
         assertEquals(1, input.closeCount);
         assertTrue(input.sessionClearedWhenClosed);
         assertArrayEquals(new byte[32], storedDigest(session));
+        assertFalse(session.isActive(identity));
     }
 
     @Test
@@ -71,9 +88,9 @@ class LinkSshLocalApiSessionConfigurationTest {
         badVersion[4] = 2;
         try {
             for (byte[] invalid : new byte[][] {new byte[0], Arrays.copyOf(complete, 13), badMagic, badVersion}) {
-                var input = new TrackingInput(invalid);
-                try (var context = context(input)) {
-                    var failure = assertThrows(BeanCreationException.class, context::refresh);
+                TrackingInput input = new TrackingInput(invalid);
+                try (AnnotationConfigApplicationContext context = context(input)) {
+                    BeanCreationException failure = assertThrows(BeanCreationException.class, context::refresh);
                     assertInstanceOf(IOException.class, failure.getMostSpecificCause());
                     assertFalse(context.isActive());
                     assertEquals(1, input.closeCount);
@@ -90,13 +107,13 @@ class LinkSshLocalApiSessionConfigurationTest {
 
     @Test
     void shouldUseTenSecondBudgetAndAbortOnTimeoutWithoutAnonymousFallback() throws Exception {
-        var input = new TrackingInput(new byte[0]);
-        var timeout = new SocketTimeoutException("synthetic startup timeout");
-        try (var reader = mockStatic(LinkSshLocalApiSessionInput.class);
-             var context = context(input)) {
+        TrackingInput input = new TrackingInput(new byte[0]);
+        SocketTimeoutException timeout = new SocketTimeoutException("synthetic startup timeout");
+        try (MockedStatic<LinkSshLocalApiSessionInput> reader = mockStatic(LinkSshLocalApiSessionInput.class);
+             AnnotationConfigApplicationContext context = context(input)) {
             reader.when(() -> LinkSshLocalApiSessionInput.readWithin(eq(input), eq(Duration.ofMinutes(30)),
                     any(Clock.class), eq(Duration.ofSeconds(10)))).thenThrow(timeout);
-            var failure = assertThrows(BeanCreationException.class, context::refresh);
+            BeanCreationException failure = assertThrows(BeanCreationException.class, context::refresh);
             assertSame(timeout, failure.getMostSpecificCause());
             assertEquals(1, input.closeCount);
             assertFalse(context.isActive());
@@ -107,13 +124,13 @@ class LinkSshLocalApiSessionConfigurationTest {
 
     @Test
     void shouldRestoreInterruptAndCloseInputWhenInitializationIsInterrupted() throws Exception {
-        var input = new TrackingInput(new byte[0]);
-        var interrupted = new InterruptedException("synthetic startup interruption");
-        try (var reader = mockStatic(LinkSshLocalApiSessionInput.class);
-             var context = context(input)) {
+        TrackingInput input = new TrackingInput(new byte[0]);
+        InterruptedException interrupted = new InterruptedException("synthetic startup interruption");
+        try (MockedStatic<LinkSshLocalApiSessionInput> reader = mockStatic(LinkSshLocalApiSessionInput.class);
+             AnnotationConfigApplicationContext context = context(input)) {
             reader.when(() -> LinkSshLocalApiSessionInput.readWithin(any(), any(), any(), any()))
                     .thenThrow(interrupted);
-            var failure = assertThrows(BeanCreationException.class, context::refresh);
+            BeanCreationException failure = assertThrows(BeanCreationException.class, context::refresh);
             assertSame(interrupted, failure.getMostSpecificCause());
             assertTrue(Thread.currentThread().isInterrupted());
             assertEquals(1, input.closeCount);
@@ -125,11 +142,11 @@ class LinkSshLocalApiSessionConfigurationTest {
     @Test
     void shouldClearInitializedSessionWhenLaterBeanCreationFails() throws Exception {
         byte[] frame = frame();
-        var input = new TrackingInput(frame);
-        var captured = new AtomicReference<LinkSshLocalApiSession>();
-        try (var context = context(input)) {
+        TrackingInput input = new TrackingInput(frame);
+        AtomicReference<LinkSshLocalApiSession> captured = new AtomicReference<LinkSshLocalApiSession>();
+        try (AnnotationConfigApplicationContext context = context(input)) {
             context.registerBean("failingConsumer", Object.class, () -> {
-                var session = context.getBean(LinkSshLocalApiSession.class);
+                LinkSshLocalApiSession session = context.getBean(LinkSshLocalApiSession.class);
                 captured.set(session);
                 input.session = session;
                 throw new IllegalStateException("synthetic downstream initialization failure");
@@ -145,7 +162,7 @@ class LinkSshLocalApiSessionConfigurationTest {
     }
 
     private static AnnotationConfigApplicationContext context(TrackingInput input) {
-        var context = new AnnotationConfigApplicationContext();
+        AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
         context.getEnvironment().setActiveProfiles("desktop-local");
         context.registerBean(TrackingInput.class, () -> input,
                 definition -> definition.setDestroyMethodName(""));
@@ -181,13 +198,13 @@ class LinkSshLocalApiSessionConfigurationTest {
 
     @SuppressWarnings("unchecked")
     private static Optional<UUID> authenticate(LinkSshLocalApiSession session, byte[] token) throws Exception {
-        var method = LinkSshLocalApiSession.class.getDeclaredMethod("authenticate", byte[].class);
+        Method method = LinkSshLocalApiSession.class.getDeclaredMethod("authenticate", byte[].class);
         method.setAccessible(true);
         return (Optional<UUID>) method.invoke(session, (Object) token);
     }
 
     private static byte[] storedDigest(LinkSshLocalApiSession session) throws ReflectiveOperationException {
-        var field = LinkSshLocalApiSession.class.getDeclaredField("tokenDigest");
+        Field field = LinkSshLocalApiSession.class.getDeclaredField("tokenDigest");
         field.setAccessible(true);
         return (byte[]) field.get(session);
     }

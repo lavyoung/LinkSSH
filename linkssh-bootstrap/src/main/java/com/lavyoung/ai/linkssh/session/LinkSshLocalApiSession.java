@@ -1,5 +1,7 @@
 package com.lavyoung.ai.linkssh.session;
 
+import com.lavyoung.ai.linkssh.interfaces.CallerSessionValidity;
+
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
@@ -13,18 +15,23 @@ import java.util.UUID;
 import static com.lavyoung.ai.linkssh.session.LocalApiProtocol.TOKEN_LENGTH;
 
 /**
- * 校验本次本地运行会话的短期 API 访问令牌。
+ * 管理本次本地运行会话的令牌认证与有效性检查。
  *
  * <p>令牌必须由受控启动通道提供。本对象只保留令牌摘要，
  * 不读取输入通道、不处理 HTTP，也不管理 SSH 登录凭据。</p>
+ *
+ * <p>认证与有效性检查共享服务端时钟、到期时间和关闭状态，
+ * 不因访问而续期。检测到过期后关闭会话并清除摘要，
+ * 此后即使时钟回退也不会重新生效。</p>
  *
  * <p>输入数组由调用方清理；调用期间不得并发修改。
  * 内部临时摘要由本对象清理。</p>
  *
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
+ * @version 0.1.0
  * @since 0.1.0
  */
-public final class LinkSshLocalApiSession implements AutoCloseable {
+public final class LinkSshLocalApiSession implements CallerSessionValidity, AutoCloseable {
 
     /**
      * 单个本地会话允许的最长有效期。
@@ -99,17 +106,12 @@ public final class LinkSshLocalApiSession implements AutoCloseable {
      */
     synchronized Optional<UUID> authenticate(byte[] suppliedToken) {
         Objects.requireNonNull(suppliedToken, "Supplied token must not be null");
-        if (closed) {
-            return Optional.empty();
-        }
-        if (!clock.instant().isBefore(expiresAt)) {
-            this.close();
+        if (!isOpenAndUnexpired()) {
             return Optional.empty();
         }
         if (suppliedToken.length != TOKEN_LENGTH) {
             return Optional.empty();
         }
-
         byte[] suppliedDigest = digest(suppliedToken);
         try {
             return MessageDigest.isEqual(tokenDigest, suppliedDigest) ?
@@ -125,6 +127,24 @@ public final class LinkSshLocalApiSession implements AutoCloseable {
             closed = true;
             Arrays.fill(tokenDigest, (byte) 0);
         }
+    }
+
+    /**
+     * 检查可信认证结果对应的本地会话是否仍有效。
+     *
+     * <p>不重新读取令牌、不续期，也不创建新会话。
+     * 不属于当前对象的会话标识返回 false，
+     * 不会因此关闭仍有效的当前会话。</p>
+     *
+     * @param expectedCallerSessionId 可信认证结果中的调用者会话标识
+     * @return 标识匹配且当前会话尚未关闭或过期时返回 true
+     * @throws NullPointerException 当会话标识为空时抛出
+     * @throws RuntimeException     当服务端时钟检查失败时保留原因传播
+     */
+    @Override
+    public synchronized boolean isActive(UUID expectedCallerSessionId) {
+        Objects.requireNonNull(expectedCallerSessionId, "Caller session id must not be null");
+        return isOpenAndUnexpired() && callerSessionId.equals(expectedCallerSessionId);
     }
 
     /**
@@ -150,5 +170,24 @@ public final class LinkSshLocalApiSession implements AutoCloseable {
         } catch (NoSuchAlgorithmException exception) {
             throw new IllegalStateException("Required SHA-256 digest is unavailable", exception);
         }
+    }
+
+    /**
+     * 统一检查关闭状态与固定到期时间。
+     *
+     * <p>调用方必须持有当前对象的监视器，
+     * 仅由同步的认证和有效性检查方法调用。</p>
+     *
+     * @return 会话尚未关闭且当前时间严格早于到期时间时返回 true
+     */
+    private boolean isOpenAndUnexpired() {
+        if (closed) {
+            return false;
+        }
+        if (!clock.instant().isBefore(expiresAt)) {
+            close();
+            return false;
+        }
+        return true;
     }
 }
