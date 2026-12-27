@@ -5,6 +5,7 @@ import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshT
 import com.lavyoung.ai.linkssh.execution.internal.validation.DurationChecks;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -155,7 +156,7 @@ public final class SshTerminalApplicationService implements SshTerminalManagemen
     }
 
     /**
-     * 停止接收新终端，关闭活动通道并等待打开操作收尾。
+     * 停止接收新终端，关闭活动通道、重试上轮失败的候选清理并等待打开操作收尾。
      *
      * <p>通道关闭和打开操作收尾共享一次清理预算。
      * 一项关闭失败后继续清理其他资源，失败登记不提前移除。</p>
@@ -177,7 +178,8 @@ public final class SshTerminalApplicationService implements SshTerminalManagemen
         boolean interrupted = Thread.interrupted();
 
         try {
-            for (SshTerminalRegistry.Registration registration : registry.beginShutdown()) {
+            List<SshTerminalRegistry.Registration> snapshot = registry.beginShutdown();
+            for (SshTerminalRegistry.Registration registration : snapshot) {
                 interrupted |= Thread.interrupted();
                 long remaining = budget - (System.nanoTime() - started);
                 Duration timeout = Duration.ofNanos(Math.max(1L, remaining));
@@ -200,7 +202,7 @@ public final class SshTerminalApplicationService implements SshTerminalManagemen
                 try {
                     if (!registry.awaitOpenings(remaining)) {
                         failure = mergeShutdownFailure(failure,
-                            new IllegalStateException("Terminal opening operations did not finish" + " within shutdown budget"));
+                            new IllegalStateException("Terminal opening operations did not finish within shutdown budget"));
                     }
                     break;
                 } catch (InterruptedException caught) {
@@ -211,6 +213,12 @@ public final class SshTerminalApplicationService implements SshTerminalManagemen
                     failure = mergeShutdownFailure(failure, caught);
                     break;
                 }
+            }
+            // 另一个线程的清理中断不代表当前停机线程被中断。
+            for (Throwable cause : registry.candidateFailuresOutside(snapshot)) {
+                Throwable reported = cause instanceof Error ? cause
+                    : new IllegalStateException("Unpublished terminal channel cleanup failed", cause);
+                failure = mergeShutdownFailure(failure, reported);
             }
         } finally {
             interrupted |= Thread.interrupted();
@@ -308,11 +316,13 @@ public final class SshTerminalApplicationService implements SshTerminalManagemen
      */
     private void closeResource(SshTerminalRegistry.Reservation reservation, SshTerminalPort.Channel channel,
                                Duration timeout) throws InterruptedException {
-        channel.close(timeout);
-        registry.find(reservation.callerSessionId(), reservation.terminalId())
-            .filter(current -> current.reservation() == reservation && current.channel() == channel)
-            .ifPresent(registry::remove);
-        registry.release(reservation);
+        try {
+            channel.close(timeout);
+        } catch (InterruptedException | RuntimeException | Error failure) {
+            registry.retainFailedCandidate(reservation, channel, failure);
+            throw failure;
+        }
+        registry.closed(reservation, channel);
     }
 
     /**

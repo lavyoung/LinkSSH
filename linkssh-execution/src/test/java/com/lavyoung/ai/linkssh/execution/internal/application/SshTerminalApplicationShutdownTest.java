@@ -5,6 +5,7 @@ import com.lavyoung.ai.linkssh.execution.internal.application.port.outbound.SshT
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
@@ -184,17 +185,12 @@ class SshTerminalApplicationShutdownTest {
     @ValueSource(booleans = {false, true})
     void shouldWaitForLateCandidateCleanupAndRetainWaitInterruption(boolean interruptWait) throws Exception {
         SshTerminalPort.Channel late = mock(SshTerminalPort.Channel.class);
-        SshTerminalManagement.OpenCommand command = prepare(late);
         CountDownLatch opening = new CountDownLatch(1);
         CountDownLatch finishOpen = new CountDownLatch(1);
+        SshTerminalManagement.OpenCommand command = prepareLate(late, opening, finishOpen);
         CountDownLatch cleaning = new CountDownLatch(1);
         CountDownLatch finishCleanup = new CountDownLatch(1);
         AtomicReference<Thread> shutdownThread = new AtomicReference<>();
-        when(terminals.open(command.sessionId(), command.size(), WAIT)).thenAnswer(invocation -> {
-            opening.countDown();
-            assertTrue(finishOpen.await(5, TimeUnit.SECONDS));
-            return Optional.of(late);
-        });
         doAnswer(invocation -> {
             cleaning.countDown();
             assertTrue(finishCleanup.await(5, TimeUnit.SECONDS));
@@ -237,19 +233,19 @@ class SshTerminalApplicationShutdownTest {
         }
     }
 
-    @Test
-    void shouldReportUnfinishedOpeningOnTimeoutAndAllowLateCompensation() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void shouldReportUnfinishedOpeningOnTimeoutAndAllowLateCompensation(boolean failFirstClose) throws Exception {
         SshTerminalApplicationService shortBudget =
             new SshTerminalApplicationService(sessions, terminals, 1, Duration.ofMillis(100));
         SshTerminalPort.Channel late = mock(SshTerminalPort.Channel.class);
-        SshTerminalManagement.OpenCommand command = prepare(late);
+        IllegalStateException firstFailure = new IllegalStateException("Late candidate cleanup failed");
+        if (failFirstClose) {
+            doThrow(firstFailure).doNothing().when(late).close(any(Duration.class));
+        }
         CountDownLatch opening = new CountDownLatch(1);
         CountDownLatch finishOpen = new CountDownLatch(1);
-        when(terminals.open(command.sessionId(), command.size(), WAIT)).thenAnswer(invocation -> {
-            opening.countDown();
-            assertTrue(finishOpen.await(5, TimeUnit.SECONDS));
-            return Optional.of(late);
-        });
+        SshTerminalManagement.OpenCommand command = prepareLate(late, opening, finishOpen);
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             Future<SshTerminalManagement.OpenResult> result = executor.submit(() -> shortBudget.open(command));
             try {
@@ -259,10 +255,67 @@ class SshTerminalApplicationShutdownTest {
                 assertFalse(result.isDone());
                 verifyNoInteractions(late);
                 finishOpen.countDown();
-                assertEquals(SshTerminalManagement.OpenRejection.SESSION_NOT_AVAILABLE,
-                    result.get(5, TimeUnit.SECONDS));
+                if (failFirstClose) {
+                    ExecutionException failed = assertThrows(ExecutionException.class, () -> result.get(5, TimeUnit.SECONDS));
+                    assertSame(firstFailure, failed.getCause());
+                } else {
+                    assertEquals(SshTerminalManagement.OpenRejection.SESSION_NOT_AVAILABLE,
+                        result.get(5, TimeUnit.SECONDS));
+                }
                 verify(late).close(Duration.ofMillis(100));
                 shortBudget.close();
+                shortBudget.close();
+                verify(late, times(failFirstClose ? 2 : 1)).close(any(Duration.class));
+                verify(terminals, times(1)).open(command.sessionId(), command.size(), WAIT);
+                verify(sessions, never()).disconnect(any(), any(), any());
+            } finally {
+                finishOpen.countDown();
+            }
+        }
+    }
+
+    static List<Throwable> cleanupFailures() {
+        return List.of(new IllegalStateException("Initial compensation failed"),
+            new InterruptedException("Opening thread interrupted"), new AssertionError("Severe cleanup failure"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("cleanupFailures")
+    void shouldReportLateCleanupFailureToWaitingShutdownAndRetryOnlyOnNextShutdown(Throwable original) throws Exception {
+        SshTerminalPort.Channel late = mock(SshTerminalPort.Channel.class);
+        IllegalStateException retry = new IllegalStateException("Retry failed");
+        doThrow(original).doThrow(retry).doNothing().when(late).close(any(Duration.class));
+        CountDownLatch opening = new CountDownLatch(1);
+        CountDownLatch finishOpen = new CountDownLatch(1);
+        AtomicReference<Thread> shutdownThread = new AtomicReference<>();
+        SshTerminalManagement.OpenCommand command = prepareLate(late, opening, finishOpen);
+
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<SshTerminalManagement.OpenResult> result = executor.submit(() -> service.open(command));
+            try {
+                assertTrue(opening.await(3, TimeUnit.SECONDS));
+                Future<Void> shutdown = executor.submit(() -> {
+                    shutdownThread.set(Thread.currentThread());
+                    service.close();
+                    return null;
+                });
+                awaitShutdownWait(shutdownThread);
+                finishOpen.countDown();
+                ExecutionException openFailure = assertThrows(ExecutionException.class, () -> result.get(5, TimeUnit.SECONDS));
+                assertSame(original, openFailure.getCause());
+                ExecutionException failed = assertThrows(ExecutionException.class, () -> shutdown.get(5, TimeUnit.SECONDS));
+                if (original instanceof Error) {
+                    assertSame(original, failed.getCause());
+                } else {
+                    assertSame(original, assertInstanceOf(IllegalStateException.class, failed.getCause()).getCause());
+                }
+                assertFalse(shutdownThread.get().isInterrupted());
+                verify(late, times(1)).close(any(Duration.class));
+                assertSame(retry, assertThrows(IllegalStateException.class, service::close));
+                verify(late, times(2)).close(any(Duration.class));
+                service.close();
+                service.close();
+                verify(late, times(3)).close(any(Duration.class));
             } finally {
                 finishOpen.countDown();
             }
@@ -280,10 +333,26 @@ class SshTerminalApplicationShutdownTest {
     }
 
     private SshTerminalManagement.OpenCommand prepare(SshTerminalPort.Channel channel) throws Exception {
+        SshTerminalManagement.OpenCommand command = connectedParent();
+        when(terminals.open(command.sessionId(), command.size(), WAIT)).thenReturn(Optional.of(channel));
+        return command;
+    }
+
+    private SshTerminalManagement.OpenCommand prepareLate(SshTerminalPort.Channel channel, CountDownLatch opening,
+                                                          CountDownLatch finishOpen) throws Exception {
+        SshTerminalManagement.OpenCommand command = connectedParent();
+        when(terminals.open(command.sessionId(), command.size(), WAIT)).thenAnswer(invocation -> {
+            opening.countDown();
+            assertTrue(finishOpen.await(5, TimeUnit.SECONDS));
+            return Optional.of(channel);
+        });
+        return command;
+    }
+
+    private SshTerminalManagement.OpenCommand connectedParent() {
         SshSessionId parent = SshSessionId.newId();
         SshTerminalSize size = new SshTerminalSize(80, 24);
         when(sessions.findStatus(caller, parent)).thenReturn(Optional.of(SshSessionStatus.CONNECTED));
-        when(terminals.open(parent, size, WAIT)).thenReturn(Optional.of(channel));
         return new SshTerminalManagement.OpenCommand(caller, parent, size, WAIT);
     }
 }

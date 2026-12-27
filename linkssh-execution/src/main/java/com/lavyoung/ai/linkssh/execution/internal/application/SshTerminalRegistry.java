@@ -32,6 +32,10 @@ final class SshTerminalRegistry {
      */
     private final Map<SshTerminalId, Registration> active = new HashMap<>();
     /**
+     * 未发布且补偿失败的候选通道。仍占用原预留，仅供停机清理，绝不参与 find。
+     */
+    private final Map<SshTerminalId, FailedCandidate> failedCandidates = new HashMap<>();
+    /**
      * 模块开始停止后，不再接受新预留或迟到的通道登记。
      *
      * <p>所有访问均在当前注册表的同步方法内完成。</p>
@@ -100,7 +104,7 @@ final class SshTerminalRegistry {
     synchronized boolean register(Reservation reservation, SshTerminalPort.Channel channel) {
         Objects.requireNonNull(reservation, "Terminal reservation must not be null");
         Objects.requireNonNull(channel, "Terminal channel must not be null");
-        if (stopping || reservations.get(reservation.sessionId()) != reservation || active.containsKey(reservation.terminalId())) {
+        if (stopping || !isOpening(reservation)) {
             return false;
         }
 
@@ -109,32 +113,73 @@ final class SshTerminalRegistry {
     }
 
     /**
-     * 开始停止接收终端，并取得当前活动登记的不可变快照。
+     * 停止接收终端，并取得本轮需要清理的通道。
      *
      * <p>设置停止标记和取得快照在同一把锁内完成，避免快照生成后
      * 又登记新通道。实际通道关闭由调用方在锁外执行。</p>
      *
-     * <p>不提前清空登记；关闭成功后仍通过 remove 移除。
-     * 重复调用返回尚未移除的活动登记，允许再次尝试失败的清理。</p>
+     * <p>仅领取已失败且无人重试的候选通道。
+     * 快照生成后才失败的补偿由本轮报告，留给后续停机处理。</p>
      *
-     * @return 当前活动登记的不可变快照，不包含尚未完成打开的预留
+     * @return 活动登记及本轮领取的失败候选通道的不可变快照
      */
     synchronized List<Registration> beginShutdown() {
         stopping = true;
-        return List.copyOf(active.values());
+        List<Registration> snapshot = new ArrayList<>(active.values());
+        for (FailedCandidate candidate : failedCandidates.values()) {
+            if (!candidate.retrying) {
+                candidate.retrying = true;
+                snapshot.add(candidate.registration);
+            }
+        }
+        return List.copyOf(snapshot);
     }
 
     /**
-     * 停止接收终端后，有界等待尚未登记的打开预留全部释放。
+     * 保留未发布通道的首次清理故障和句柄，重试失败时交还清理权。
+     * 已发布通道沿用活动登记，迟到回调不能覆盖其他占位或句柄。
+     */
+    synchronized void retainFailedCandidate(Reservation reservation, SshTerminalPort.Channel channel, Throwable failure) {
+        FailedCandidate candidate = failedCandidates.get(reservation.terminalId());
+        if (candidate == null) {
+            if (!isOpening(reservation)) {
+                return;
+            }
+            Registration registration = new Registration(reservation, channel);
+            failedCandidates.put(reservation.terminalId(), new FailedCandidate(registration, failure));
+        } else if (candidate.registration.matches(reservation, channel)) {
+            candidate.retrying = false;
+        } else {
+            return;
+        }
+        notifyAll();
+    }
+
+    /**
+     * 返回其他线程未完成回收的候选通道故障。本轮直接重试的异常由调用方收集。
+     */
+    synchronized List<Throwable> candidateFailuresOutside(List<Registration> snapshot) {
+        if (failedCandidates.isEmpty()) {
+            return List.of();
+        }
+        Set<Registration> attempted = Collections.newSetFromMap(new IdentityHashMap<>());
+        attempted.addAll(snapshot);
+        return failedCandidates.values().stream()
+            .filter(candidate -> !attempted.contains(candidate.registration))
+            .map(candidate -> candidate.failure)
+            .toList();
+    }
+
+    /**
+     * 停止接收终端后，有界等待执行中的打开、补偿和重试结束。
      *
-     * <p>活动登记同时存在于 reservations 和 active 中，
-     * 两者数量之差表示仍未完成登记或补偿清理的打开操作。</p>
+     * <p>已失败的候选占位由停机方单独报告，不再按正在打开的任务等待。</p>
      *
      * <p>等待会释放当前监视器，使打开线程能够进入 release。
      * 唤醒后重新检查条件，不能把收到通知直接当作清理完成。</p>
      *
      * @param timeoutNanos 剩余等待预算，非正数表示预算已经耗尽
-     * @return 打开预留全部释放时为 true；仍有预留且预算耗尽时为 false
+     * @return 无打开或候选清理正在执行时为 true，等待超时为 false
      * @throws IllegalStateException 尚未调用 beginShutdown 时抛出
      * @throws InterruptedException  等待被中断时传播，由调用方处理清理与标记
      */
@@ -145,7 +190,8 @@ final class SshTerminalRegistry {
         long started = System.nanoTime();
         long remaining = timeoutNanos;
 
-        while (reservations.size() > active.size()) {
+        while (reservations.size() > active.size() + failedCandidates.size()
+            || failedCandidates.values().stream().anyMatch(candidate -> candidate.retrying)) {
             if (remaining <= 0) {
                 return false;
             }
@@ -185,13 +231,35 @@ final class SshTerminalRegistry {
      */
     synchronized boolean release(Reservation reservation) {
         Objects.requireNonNull(reservation, "Terminal reservation must not be null");
-        if (reservations.get(reservation.sessionId()) != reservation || active.containsKey(reservation.terminalId())) {
+        if (!isOpening(reservation)) {
             return false;
         }
         reservations.remove(reservation.sessionId());
-        // 责通知“状态发生变化”。等待方使用 while 再检查全部预留，避免一个打开操作结束，就误认为其他操作也已完成。
         notifyAll();
         return true;
+    }
+
+    private boolean isOpening(Reservation reservation) {
+        return reservations.get(reservation.sessionId()) == reservation
+            && !active.containsKey(reservation.terminalId()) && !failedCandidates.containsKey(reservation.terminalId());
+    }
+
+    /**
+     * 确认原句柄已关闭后，按它实际拥有的登记原子释放占位。
+     */
+    synchronized void closed(Reservation reservation, SshTerminalPort.Channel channel) {
+        Registration registration = active.get(reservation.terminalId());
+        if (registration != null) {
+            if (registration.matches(reservation, channel)) {
+                remove(registration);
+            }
+            return;
+        }
+        FailedCandidate candidate = failedCandidates.get(reservation.terminalId());
+        if (candidate != null && candidate.registration.matches(reservation, channel)) {
+            failedCandidates.remove(reservation.terminalId());
+        }
+        release(reservation);
     }
 
     /**
@@ -219,6 +287,20 @@ final class SshTerminalRegistry {
     private boolean containsTerminalId(SshTerminalId terminalId) {
         return reservations.values().stream().anyMatch(reservation ->
             reservation.terminalId().equals(terminalId));
+    }
+
+    /**
+     * 仅在注册表锁内读写，重试期间仍保留句柄和原始异常。
+     */
+    private static final class FailedCandidate {
+        private final Registration registration;
+        private final Throwable failure;
+        private boolean retrying;
+
+        private FailedCandidate(Registration registration, Throwable failure) {
+            this.registration = registration;
+            this.failure = Objects.requireNonNull(failure, "Candidate cleanup failure must not be null");
+        }
     }
 
     /**
@@ -271,7 +353,7 @@ final class SshTerminalRegistry {
     }
 
     /**
-     * 活动资源登记，仅在应用层内部持有。
+     * 通道与原始占位的关联，仅在应用层内部持有。只有活动索引中的登记可供操作。
      *
      * @param reservation 本次打开占位
      * @param channel     应用层负责最终关闭的终端通道
@@ -285,6 +367,10 @@ final class SshTerminalRegistry {
         Registration {
             Objects.requireNonNull(reservation, "Terminal reservation must not be null");
             Objects.requireNonNull(channel, "Terminal channel must not be null");
+        }
+
+        private boolean matches(Reservation expected, SshTerminalPort.Channel expectedChannel) {
+            return reservation == expected && channel == expectedChannel;
         }
 
         @Override
