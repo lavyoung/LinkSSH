@@ -5,6 +5,7 @@ import com.lavyoung.ai.linkssh.execution.SshTerminalId;
 import com.lavyoung.ai.linkssh.execution.SshTerminalManagement;
 import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStream.CloseDecision;
 import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStream.CloseReason;
+import org.jspecify.annotations.Nullable;
 
 import java.util.*;
 import java.util.concurrent.TimeUnit;
@@ -158,12 +159,9 @@ final class SshTerminalStreamRegistry {
     /**
      * 复核原始预留和终端索引，分配执行权或等待入口。
      *
-     * <p>用于显式关闭、绑定超时和应用停止。
-     * 仅完成关闭资格判断，不执行实际清理。</p>
-     *
      * @param reservation 注册表提供的原始预留
-     * @param reason      内部触发原因，停机关闭须先调用 beginShutdown
-     * @return 本轮关闭信息，预留失效、尚未发布或触发条件不满足时为空
+     * @param reason      内部触发原因
+     * @return 本轮关闭信息，预留失效或触发条件不满足时为空
      * @throws NullPointerException  当预留或原因为空时抛出
      * @throws IllegalStateException 当两个索引指向不同的流时抛出
      */
@@ -175,27 +173,86 @@ final class SshTerminalStreamRegistry {
             return Optional.empty();
         }
 
-        Optional<SshTerminalStream> current = findCurrent(reservation);
-
+        Optional<SshTerminalStream> current = findPublished(reservation);
         if (current.isEmpty()) {
             return Optional.empty();
         }
 
         SshTerminalStream stream = current.orElseThrow();
-        Optional<SshTerminalId> published = stream.terminalId();
-
-        if (published.isEmpty()) {
-            return Optional.empty();
-        }
-
-        SshTerminalId terminalId = published.orElseThrow();
-
-        if (byTerminal.get(terminalId) != stream) {
-            throw new IllegalStateException("Terminal stream indexes disagree");
-        }
-
+        SshTerminalId terminalId = stream.terminalId().orElseThrow();
         return stream.beginClose(reason, System.nanoTime())
             .map(decision -> new CloseHandle(reservation, terminalId, decision));
+    }
+
+    /**
+     * 提交已经确认完成的终端流关闭结果。
+     *
+     * @param handle 本轮执行方的关闭句柄
+     * @return 本次提交成功时返回 true，等待方或过期回调返回 false
+     * @throws NullPointerException  当关闭句柄为空时抛出
+     * @throws IllegalStateException 当索引不一致或结果已被提前通知时抛出
+     */
+    boolean completeClose(CloseHandle handle) {
+        return finishClose(handle, null);
+    }
+
+    /**
+     * 提交本轮清理失败结果，保留登记及原始故障。
+     *
+     * @param handle  本轮执行方的关闭句柄
+     * @param failure 原始清理故障
+     * @return 本次登记失败结果时返回 true，等待方或过期回调返回 false
+     * @throws NullPointerException  当关闭句柄或故障为空时抛出
+     * @throws IllegalStateException 当索引不一致或结果已被提前通知时抛出
+     */
+    boolean failClose(CloseHandle handle, Throwable failure) {
+        return finishClose(handle, Objects.requireNonNull(failure, "Close failure must not be null"));
+    }
+
+    /**
+     * 统一提交关闭结果，在锁内更新登记，在锁外通知等待方。
+     *
+     * <p>调用方进入本方法前不得持有注册表锁。
+     * 只有当前关闭执行方可以提交结果。</p>
+     *
+     * @param handle  本轮关闭句柄
+     * @param failure 原始清理故障，成功时为空
+     * @return 本次结果被接受时返回 true
+     * @throws NullPointerException  当关闭句柄为空时抛出
+     * @throws IllegalStateException 当索引不一致或结果已被提前通知时抛出
+     */
+    private boolean finishClose(CloseHandle handle, @Nullable Throwable failure) {
+        Objects.requireNonNull(handle, "Close handle must not be null");
+
+        if (!(handle.decision() instanceof SshTerminalStream.CloseAttempt attempt)) {
+            return false;
+        }
+        synchronized (this) {
+            Optional<SshTerminalStream> current = findPublished(handle.reservation());
+            if (current.isEmpty()) {
+                return false;
+            }
+            SshTerminalStream stream = current.orElseThrow();
+            if (!handle.terminalId().equals(stream.terminalId().orElseThrow())) {
+                return false;
+            }
+            if (failure == null) {
+                if (!stream.markClosed(attempt)) {
+                    return false;
+                }
+
+                byTerminal.remove(handle.terminalId());
+                removeOperation(handle.reservation());
+            } else if (!stream.markCleanupFailed(attempt, failure)) {
+                return false;
+            }
+        }
+
+        boolean notified = failure == null ? attempt.succeed() : attempt.fail(failure);
+        if (!notified) {
+            throw new IllegalStateException("Close result was already signalled", failure);
+        }
+        return true;
     }
 
     /**
@@ -211,11 +268,24 @@ final class SshTerminalStreamRegistry {
         if (findOpening(reservation).isEmpty()) {
             return false;
         }
-
-        byOperation.remove(reservation.operationId());
-        notifyAll();
-
+        removeOperation(reservation);
         return true;
+    }
+
+    /**
+     * 移除操作登记并归还流额度。
+     *
+     * <p>仅允许在注册表锁内且原始预留已核验后调用。
+     * 最后一条登记移除后唤醒等待清空的停机线程。</p>
+     *
+     * @param reservation 已核验的原始预留
+     */
+    private void removeOperation(Reservation reservation) {
+        byOperation.remove(reservation.operationId());
+
+        if (byOperation.isEmpty()) {
+            notifyAll();
+        }
     }
 
     /**
@@ -230,6 +300,27 @@ final class SshTerminalStreamRegistry {
     private Optional<SshTerminalStream> findCurrent(Reservation reservation) {
         return Optional.ofNullable(byOperation.get(reservation.operationId()))
             .filter(stream -> stream.reservation() == reservation);
+    }
+
+    /**
+     * 在注册表锁内复核原始预留及终端双索引。
+     *
+     * @param reservation 原始打开预留
+     * @return 已发布的终端流，预留失效或尚未发布时为空
+     * @throws IllegalStateException 当两个索引指向不同的流时抛出
+     */
+    private Optional<SshTerminalStream> findPublished(Reservation reservation) {
+        Optional<SshTerminalStream> current = findCurrent(reservation);
+        Optional<SshTerminalId> id = current.flatMap(SshTerminalStream::terminalId);
+
+        if (id.isEmpty()) {
+            return Optional.empty();
+        }
+
+        if (byTerminal.get(id.orElseThrow()) != current.orElseThrow()) {
+            throw new IllegalStateException("Terminal stream indexes disagree");
+        }
+        return current;
     }
 
     /**
@@ -353,7 +444,9 @@ final class SshTerminalStreamRegistry {
          */
         STOPPING,
 
-        /** 流额度已耗尽。 */
+        /**
+         * 流额度已耗尽。
+         */
         CAPACITY_EXCEEDED
     }
 
@@ -362,16 +455,24 @@ final class SshTerminalStreamRegistry {
      */
     enum Publication {
 
-        /** 首次发布成功。 */
+        /**
+         * 首次发布成功。
+         */
         PUBLISHED,
 
-        /** 终端已登记，禁止覆盖或误关闭已有资源。 */
+        /**
+         * 终端已登记，禁止覆盖或误关闭已有资源。
+         */
         ALREADY_INDEXED,
 
-        /** 原始预留已经失效。 */
+        /**
+         * 原始预留已经失效。
+         */
         STALE_RESERVATION,
 
-        /** 注册表已停止接收新的打开结果。 */
+        /**
+         * 注册表已停止接收新的打开结果。
+         */
         STOPPING
     }
 }

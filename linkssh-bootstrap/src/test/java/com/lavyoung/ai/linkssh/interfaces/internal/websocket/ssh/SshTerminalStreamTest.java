@@ -20,7 +20,7 @@ import static com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTermi
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * 验证终端流打开、绑定期限、关闭执行权与等待方隔离，状态转换使用可控的纳秒读数。
+ * 验证终端流打开、绑定期限、关闭执行权、清理结果与等待方隔离，状态转换使用可控的纳秒读数。
  *
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
  * @version 0.1.0
@@ -172,6 +172,158 @@ class SshTerminalStreamTest {
         assertSame(failure, assertThrows(ExecutionException.class, () -> first.await(0)).getCause());
         assertSame(failure, assertThrows(ExecutionException.class, () -> second.await(0)).getCause());
         assertEquals(1, failure.getSuppressed().length);
+    }
+
+    @Test
+    void invalidCloseResultsLeaveTheCurrentAttemptUsable() {
+        stream.markOpened(opened, 100, 10);
+        CloseAttempt owner = startClose(CloseReason.EXPLICIT, 101);
+        assertThrows(NullPointerException.class, () -> stream.markClosed(null));
+        assertThrows(NullPointerException.class, () -> stream.markCleanupFailed(null, new IllegalStateException()));
+        assertThrows(NullPointerException.class, () -> stream.markCleanupFailed(owner, null));
+        assertEquals(CLOSING, stream.state());
+        assertTrue(stream.cleanupFailure().isEmpty());
+        assertTrue(stream.markClosed(owner));
+    }
+
+    @Test
+    void siblingTerminalCannotSubmitResultsEvenWithTheSameCallerParentAndReason() {
+        Reservation sibling = new Reservation(UUID.randomUUID(), reservation.callerSessionId(), parent);
+        SshTerminalStream other = new SshTerminalStream(sibling);
+        other.markOpened(openedFor(parent), 100, 10);
+        CloseAttempt foreign = assertInstanceOf(CloseAttempt.class,
+            other.beginClose(CloseReason.EXPLICIT, 101).orElseThrow());
+        IllegalStateException failure = new IllegalStateException("Foreign result");
+
+        assertFalse(stream.markClosed(foreign));
+        assertFalse(stream.markCleanupFailed(foreign, failure));
+        assertStillOpening();
+        stream.markOpened(opened, 100, 10);
+        assertFalse(stream.markClosed(foreign));
+        assertFalse(stream.markCleanupFailed(foreign, failure));
+        assertEquals(WAITING_ATTACH, stream.state());
+
+        CloseAttempt owner = startClose(CloseReason.EXPLICIT, 101);
+        assertFalse(stream.markClosed(foreign));
+        assertFalse(stream.markCleanupFailed(foreign, failure));
+        assertEquals(CLOSING, stream.state());
+        assertTrue(stream.cleanupFailure().isEmpty());
+        assertTrue(stream.markClosed(owner));
+        assertTrue(other.markCleanupFailed(foreign, failure));
+        assertEquals(CLOSED, stream.state());
+        assertEquals(CLEANUP_FAILED, other.state());
+    }
+
+    @Test
+    void closedStreamRejectsLateResultsAndWaitsForSeparateNotification() throws Exception {
+        stream.markOpened(opened, 100, 10);
+        CloseAttempt owner = startClose(CloseReason.ATTACH_TIMEOUT, 110);
+        CloseWaiter observer = waiter(CloseReason.EXPLICIT);
+        assertTrue(stream.markClosed(owner));
+        assertFalse(stream.markClosed(owner));
+        assertFalse(stream.markCleanupFailed(owner, new IllegalStateException("Late failure")));
+        assertEquals(CLOSED, stream.state());
+        assertTrue(stream.cleanupFailure().isEmpty());
+        for (CloseReason reason : CloseReason.values()) {
+            assertTrue(stream.beginClose(reason, 111).isEmpty());
+        }
+        assertThrows(TimeoutException.class, () -> observer.await(0));
+        assertTrue(owner.succeed());
+        observer.await(0);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void failedCleanupPreservesOriginalEvidenceAndDoesNotSignalEarly(boolean cancelled) {
+        stream.markOpened(opened, 100, 10);
+        CloseAttempt owner = startClose(CloseReason.SHUTDOWN, 101);
+        CloseWaiter observer = waiter(CloseReason.EXPLICIT);
+        RuntimeException failure = cancelled ? new CancellationException() : new IllegalStateException();
+        Throwable cause = new IllegalStateException("Diagnostic marker");
+        Throwable secondary = new IllegalStateException("Secondary failure");
+        failure.initCause(cause);
+        failure.addSuppressed(secondary);
+
+        assertTrue(stream.markCleanupFailed(owner, failure));
+        assertFalse(stream.markClosed(owner));
+        assertFalse(stream.markCleanupFailed(owner, new IllegalStateException("Late failure")));
+        assertEquals(CLEANUP_FAILED, stream.state());
+        assertSame(reservation, stream.reservation());
+        assertEquals(opened.terminalId(), stream.terminalId().orElseThrow());
+        assertSame(failure, stream.cleanupFailure().orElseThrow());
+        assertSame(cause, failure.getCause());
+        assertArrayEquals(new Throwable[]{secondary}, failure.getSuppressed());
+        assertEquals("SshTerminalStream[state=CLEANUP_FAILED]", stream.toString());
+        assertTrue(stream.beginClose(CloseReason.ATTACH_TIMEOUT, 111).isEmpty());
+        assertThrows(TimeoutException.class, () -> observer.await(0));
+        assertTrue(owner.fail(failure));
+        assertSame(failure, assertThrows(ExecutionException.class, () -> observer.await(0)).getCause());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = CloseReason.class, names = {"EXPLICIT", "SHUTDOWN"})
+    void requestBeforeFailureNotificationJoinsTheOldRoundAndLaterRequestCanRetry(CloseReason reason)
+        throws Exception {
+        stream.markOpened(opened, 100, 10);
+        CloseAttempt first = startClose(CloseReason.ATTACH_TIMEOUT, 110);
+        CloseWaiter original = waiter(CloseReason.EXPLICIT);
+        CancellationException failure = new CancellationException("Cleanup stopped");
+        assertTrue(stream.markCleanupFailed(first, failure));
+
+        // 注册表已经提交失败状态，但尚未在锁外发布本轮结果。
+        CloseWaiter duringNotification = waiter(reason);
+        assertThrows(TimeoutException.class, () -> duringNotification.await(0));
+        assertEquals(CLEANUP_FAILED, stream.state());
+        assertTrue(first.fail(failure));
+        assertTrue(stream.beginClose(CloseReason.ATTACH_TIMEOUT, 110).isEmpty());
+
+        CloseAttempt retry = startClose(reason, 110);
+        assertNotSame(first, retry);
+        assertEquals(reason, retry.reason());
+        assertEquals(CLOSING, stream.state());
+        assertSame(failure, stream.cleanupFailure().orElseThrow());
+        assertSame(reservation, stream.reservation());
+        assertEquals(opened.terminalId(), stream.terminalId().orElseThrow());
+        CloseWaiter current = waiter(CloseReason.EXPLICIT);
+        assertFalse(stream.markClosed(first));
+        assertFalse(stream.markCleanupFailed(first, new IllegalStateException("Late callback")));
+        assertThrows(TimeoutException.class, () -> current.await(0));
+
+        assertTrue(stream.markClosed(retry));
+        assertTrue(retry.succeed());
+        current.await(0);
+        assertEquals(CLOSED, stream.state());
+        assertTrue(stream.cleanupFailure().isEmpty());
+        assertSame(failure, assertThrows(ExecutionException.class, () -> original.await(0)).getCause());
+        assertSame(failure, assertThrows(ExecutionException.class, () -> duringNotification.await(0)).getCause());
+    }
+
+    @Test
+    void repeatedFailuresKeepTheLatestEvidenceAndEachWaiterObservesItsOwnRound() {
+        stream.markOpened(opened, 100, 10);
+        CloseAttempt first = startClose(CloseReason.EXPLICIT, 101);
+        CloseWaiter firstWaiter = waiter(CloseReason.EXPLICIT);
+        IllegalStateException firstFailure = new IllegalStateException("First failure");
+        assertTrue(stream.markCleanupFailed(first, firstFailure));
+        assertTrue(first.fail(firstFailure));
+        CloseAttempt second = startClose(CloseReason.EXPLICIT, 110);
+        CloseWaiter secondWaiter = waiter(CloseReason.EXPLICIT);
+        IllegalStateException secondFailure = new IllegalStateException("Second failure");
+        assertTrue(stream.markCleanupFailed(second, secondFailure));
+        assertTrue(second.fail(secondFailure));
+        assertTrue(stream.beginClose(CloseReason.ATTACH_TIMEOUT, 111).isEmpty());
+
+        CloseAttempt third = startClose(CloseReason.SHUTDOWN, 112);
+        assertNotSame(first, third);
+        assertNotSame(second, third);
+        assertFalse(stream.markClosed(first));
+        assertFalse(stream.markClosed(second));
+        assertSame(secondFailure, stream.cleanupFailure().orElseThrow());
+        assertTrue(stream.markClosed(third));
+        assertTrue(third.succeed());
+        assertSame(firstFailure, assertThrows(ExecutionException.class, () -> firstWaiter.await(0)).getCause());
+        assertSame(secondFailure, assertThrows(ExecutionException.class, () -> secondWaiter.await(0)).getCause());
+        assertTrue(stream.cleanupFailure().isEmpty());
     }
 
     private CloseAttempt startClose(CloseReason reason, long nowNanos) {

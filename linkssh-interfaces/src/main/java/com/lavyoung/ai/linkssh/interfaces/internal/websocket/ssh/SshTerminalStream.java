@@ -134,29 +134,39 @@ final class SshTerminalStream {
     }
 
     /**
-     * 在注册表锁内决定待绑定流由谁执行关闭。
+     * 在注册表锁内决定首次关闭、等待或受控重试。
      *
-     * <p>首个有效关闭请求取得执行权，后续请求共享本轮结果。
-     * 未达到绑定期限的超时请求不能提前关闭数据流。</p>
+     * <p>首次有效请求取得执行权，关闭期间的其他请求共享本轮结果。
+     * 清理失败后仅允许显式关闭或应用停机发起新一轮清理。</p>
      *
-     * @param reason   本次关闭请求的来源
+     * @param reason   本次关闭请求的来源，停机资格由注册表校验
      * @param nowNanos 持锁后取得的单调时钟读数
-     * @return 首次返回执行权，关闭中返回等待入口，条件不满足时为空
+     * @return 新一轮执行权、已有轮次的等待入口，或条件不满足时的空结果
      * @throws NullPointerException 当关闭原因为空时抛出
      */
     Optional<CloseDecision> beginClose(CloseReason reason, long nowNanos) {
         Objects.requireNonNull(reason, "Stream close reason must not be null");
 
-        if (state == CLOSING) {
-            return Optional.of(closeAttempt.waiter());
-        }
-
-        if (state != WAITING_ATTACH) {
-            return Optional.empty();
-        }
-
-        if (reason == CloseReason.ATTACH_TIMEOUT && !isAttachExpired(nowNanos)) {
-            return Optional.empty();
+        switch (state) {
+            case CLOSING -> {
+                return Optional.of(closeAttempt.waiter());
+            }
+            case WAITING_ATTACH -> {
+                if (reason == CloseReason.ATTACH_TIMEOUT && !isAttachExpired(nowNanos)) {
+                    return Optional.empty();
+                }
+            }
+            case CLEANUP_FAILED -> {
+                if (reason != CloseReason.EXPLICIT && reason != CloseReason.SHUTDOWN) {
+                    return Optional.empty();
+                }
+                if (!closeAttempt.failurePublished()) {
+                    return Optional.of(closeAttempt.waiter());
+                }
+            }
+            default -> {
+                return Optional.empty();
+            }
         }
 
         closeAttempt = new CloseAttempt(reason);
@@ -325,6 +335,18 @@ final class SshTerminalStream {
                     throw new ExecutionException(failure);
                 }
             };
+        }
+
+        /**
+         * 判断本轮清理失败结果是否已经发布。
+         *
+         * <p>仅用于判断失败结果的通知状态，
+         * 不替代真实资源清理及任务退出确认。</p>
+         *
+         * @return 本轮共享结果已经异常完成时返回 true
+         */
+        private boolean failurePublished() {
+            return completion.isCompletedExceptionally();
         }
 
         /**
