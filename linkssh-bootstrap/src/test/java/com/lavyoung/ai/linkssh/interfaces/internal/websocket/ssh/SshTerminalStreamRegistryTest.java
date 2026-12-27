@@ -4,10 +4,10 @@ import com.lavyoung.ai.linkssh.execution.SshSessionId;
 import com.lavyoung.ai.linkssh.execution.SshTerminalId;
 import com.lavyoung.ai.linkssh.execution.SshTerminalManagement.Opened;
 import com.lavyoung.ai.linkssh.execution.SshTerminalSize;
-import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStreamRegistry.Publication;
-import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStreamRegistry.Rejection;
-import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStreamRegistry.Reservation;
-import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStreamRegistry.ReservationResult;
+import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStream.CloseAttempt;
+import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStream.CloseReason;
+import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStream.CloseWaiter;
+import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStreamRegistry.*;
 import org.junit.jupiter.api.Test;
 
 import java.util.*;
@@ -16,7 +16,7 @@ import java.util.concurrent.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * 验证终端流的预留、双索引发布、调用者隔离与停止协调，不打开真实 SSH 通道。
+ * 验证终端流的预留、双索引发布、调用者隔离、关闭执行权与停止协调，不打开真实 SSH 通道。
  *
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
  * @version 0.1.0
@@ -144,6 +144,162 @@ class SshTerminalStreamRegistryTest {
         assertEquals(2, registry.size());
         assertTrue(registry.release(pending));
         assertFalse(registry.release(published));
+    }
+
+    @Test
+    void invalidOrForeignCloseRequestsCannotClaimTheOwnersAttempt() throws InterruptedException {
+        SshTerminalStreamRegistry registry = new SshTerminalStreamRegistry(1);
+        Reservation entry = reserve(registry);
+        Opened opened = openedFor(entry);
+        assertEquals(Publication.PUBLISHED, registry.publishOpened(entry, opened, ATTACH_NANOS));
+
+        assertThrows(NullPointerException.class, () -> registry.beginClose(null, opened.terminalId()));
+        assertThrows(NullPointerException.class, () -> registry.beginClose(caller, null));
+        assertThrows(NullPointerException.class, () -> registry.beginClose(null, CloseReason.EXPLICIT));
+        assertThrows(NullPointerException.class, () -> registry.beginClose(entry, null));
+        UUID stranger = UUID.randomUUID();
+        assertTrue(registry.beginClose(stranger, opened.terminalId()).isEmpty());
+        assertTrue(registry.beginClose(caller, SshTerminalId.newId()).isEmpty());
+
+        CloseHandle handle = registry.beginClose(UUID.fromString(caller.toString()),
+            new SshTerminalId(opened.terminalId().value())).orElseThrow();
+        assertSame(entry, handle.reservation());
+        assertEquals(opened.terminalId(), handle.terminalId());
+        assertEquals(CloseReason.EXPLICIT, assertInstanceOf(CloseAttempt.class, handle.decision()).reason());
+        assertEquals("TerminalStreamCloseHandle[redacted]", handle.toString());
+        assertTrue(registry.beginClose(stranger, opened.terminalId()).isEmpty());
+        assertSame(entry, registry.findOwned(caller, opened.terminalId()).orElseThrow());
+        assertFalse(registry.release(entry));
+        assertSame(Rejection.CAPACITY_EXCEEDED, registry.reserve(caller, entry.sessionId()));
+        assertSame(entry, registry.beginShutdown().getFirst());
+        assertFalse(registry.awaitEmpty(0));
+    }
+
+    @Test
+    void unpublishedReleasedAndCopiedReservationsCannotCloseAnotherStream() {
+        SshTerminalStreamRegistry registry = new SshTerminalStreamRegistry(1);
+        Reservation stale = reserve(registry);
+        assertTrue(registry.beginClose(stale, CloseReason.EXPLICIT).isEmpty());
+        assertTrue(registry.release(stale));
+
+        Reservation current = assertInstanceOf(Reservation.class, registry.reserve(caller, stale.sessionId()));
+        Reservation copy = new Reservation(current.operationId(), caller, current.sessionId());
+        Opened opened = openedFor(current);
+        assertEquals(Publication.PUBLISHED, registry.publishOpened(current, opened, ATTACH_NANOS));
+        assertTrue(registry.beginClose(stale, CloseReason.EXPLICIT).isEmpty());
+        assertTrue(registry.beginClose(copy, CloseReason.EXPLICIT).isEmpty());
+        assertInstanceOf(CloseAttempt.class, registry.beginClose(current, CloseReason.EXPLICIT).orElseThrow().decision());
+        assertTrue(registry.beginClose(copy, CloseReason.EXPLICIT).isEmpty());
+    }
+
+    @Test
+    void shutdownCanClaimOnlyPublishedEntriesAfterAdmissionStops() {
+        SshTerminalStreamRegistry registry = new SshTerminalStreamRegistry(2);
+        Reservation published = reserve(registry);
+        Reservation pending = reserve(registry);
+        Opened opened = openedFor(published);
+        assertEquals(Publication.PUBLISHED, registry.publishOpened(published, opened, Long.MAX_VALUE));
+        assertTrue(registry.beginClose(published, CloseReason.ATTACH_TIMEOUT).isEmpty());
+        assertTrue(registry.beginClose(published, CloseReason.SHUTDOWN).isEmpty());
+
+        registry.beginShutdown();
+        assertTrue(registry.beginClose(pending, CloseReason.SHUTDOWN).isEmpty());
+        assertTrue(registry.release(pending));
+        CloseHandle handle = registry.beginClose(published, CloseReason.SHUTDOWN).orElseThrow();
+        assertEquals(CloseReason.SHUTDOWN, assertInstanceOf(CloseAttempt.class, handle.decision()).reason());
+        assertInstanceOf(CloseWaiter.class, registry.beginClose(caller, opened.terminalId()).orElseThrow().decision());
+        assertEquals(1, registry.size());
+    }
+
+    @Test
+    void expiredAttachAndExplicitCloseShareOnePendingResult() {
+        SshTerminalStreamRegistry registry = new SshTerminalStreamRegistry(1);
+        Reservation entry = reserve(registry);
+        Opened opened = openedFor(entry);
+        assertEquals(Publication.PUBLISHED, registry.publishOpened(entry, opened, 1));
+        // 等待单调时钟至少前进一个刻度，保证发布时的 1 ns 预算已经用尽。
+        long published = System.nanoTime();
+        while (System.nanoTime() == published) {
+            Thread.onSpinWait();
+        }
+        CloseHandle handle = registry.beginClose(entry, CloseReason.ATTACH_TIMEOUT).orElseThrow();
+        assertEquals(CloseReason.ATTACH_TIMEOUT, assertInstanceOf(CloseAttempt.class, handle.decision()).reason());
+        CloseHandle repeated = registry.beginClose(caller, opened.terminalId()).orElseThrow();
+        CloseWaiter waiter = assertInstanceOf(CloseWaiter.class, repeated.decision());
+        assertThrows(TimeoutException.class, () -> waiter.await(0));
+        assertInstanceOf(CloseWaiter.class, registry.beginClose(entry, CloseReason.ATTACH_TIMEOUT).orElseThrow().decision());
+        assertFalse(registry.release(entry));
+    }
+
+    @Test
+    void terminalsOfOneParentHaveIndependentCloseAttemptsAndWaiters() throws Exception {
+        SshTerminalStreamRegistry registry = new SshTerminalStreamRegistry(2);
+        Reservation first = reserve(registry);
+        Reservation second = assertInstanceOf(Reservation.class, registry.reserve(caller, first.sessionId()));
+        Opened left = openedFor(first);
+        Opened right = openedFor(second);
+        assertEquals(Publication.PUBLISHED, registry.publishOpened(first, left, ATTACH_NANOS));
+        assertEquals(Publication.PUBLISHED, registry.publishOpened(second, right, ATTACH_NANOS));
+
+        CloseHandle firstHandle = registry.beginClose(caller, left.terminalId()).orElseThrow();
+        CloseHandle secondHandle = registry.beginClose(caller, right.terminalId()).orElseThrow();
+        CloseAttempt firstOwner = assertInstanceOf(CloseAttempt.class, firstHandle.decision());
+        CloseAttempt secondOwner = assertInstanceOf(CloseAttempt.class, secondHandle.decision());
+        assertNotSame(firstOwner, secondOwner);
+        CloseWaiter firstWaiter = assertInstanceOf(CloseWaiter.class,
+            registry.beginClose(first, CloseReason.EXPLICIT).orElseThrow().decision());
+        CloseWaiter secondWaiter = assertInstanceOf(CloseWaiter.class,
+            registry.beginClose(second, CloseReason.EXPLICIT).orElseThrow().decision());
+
+        // 模拟锁外通知，仅验证两条流的结果互不干扰。
+        assertTrue(firstOwner.succeed());
+        firstWaiter.await(0);
+        assertThrows(TimeoutException.class, () -> secondWaiter.await(0));
+        IllegalStateException failure = new IllegalStateException("Cleanup failed");
+        assertTrue(secondOwner.fail(failure));
+        assertSame(failure, assertThrows(ExecutionException.class, () -> secondWaiter.await(0)).getCause());
+        firstWaiter.await(0);
+    }
+
+    @Test
+    void concurrentExplicitAndShutdownRequestsElectOneOwnerForTheSameStream() throws Exception {
+        int contenders = 32;
+        SshTerminalStreamRegistry registry = new SshTerminalStreamRegistry(1);
+        Reservation entry = reserve(registry);
+        Opened opened = openedFor(entry);
+        assertEquals(Publication.PUBLISHED, registry.publishOpened(entry, opened, ATTACH_NANOS));
+        Reservation snapshot = registry.beginShutdown().getFirst();
+        CyclicBarrier start = new CyclicBarrier(contenders);
+        List<Future<CloseHandle>> requests = new ArrayList<>();
+        List<CloseAttempt> owners = new ArrayList<>();
+        List<CloseWaiter> waiters = new ArrayList<>();
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            for (int index = 0; index < contenders; index++) {
+                boolean explicit = index % 2 == 0;
+                requests.add(executor.submit(() -> {
+                    start.await(5, TimeUnit.SECONDS);
+                    return explicit ? registry.beginClose(caller, opened.terminalId()).orElseThrow()
+                        : registry.beginClose(snapshot, CloseReason.SHUTDOWN).orElseThrow();
+                }));
+            }
+            for (Future<CloseHandle> request : requests) {
+                CloseHandle handle = request.get(5, TimeUnit.SECONDS);
+                assertSame(entry, handle.reservation());
+                assertEquals(opened.terminalId(), handle.terminalId());
+                if (handle.decision() instanceof CloseAttempt owner) {
+                    owners.add(owner);
+                } else {
+                    waiters.add(assertInstanceOf(CloseWaiter.class, handle.decision()));
+                }
+            }
+        }
+        assertEquals(1, owners.size());
+        assertEquals(contenders - 1, waiters.size());
+        assertFalse(registry.awaitEmpty(0));
+        assertTrue(owners.getFirst().succeed());
+        for (CloseWaiter waiter : waiters) {
+            waiter.await(0);
+        }
     }
 
     @Test
