@@ -1,9 +1,11 @@
 package com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh;
 
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
+import org.springframework.core.task.AsyncTaskExecutor;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
@@ -72,5 +74,63 @@ class SshTerminalTaskConfiguration {
         executor.setStrictEarlyShutdown(false);
         executor.setPhase(CLEANUP_PHASE);
         return executor;
+    }
+
+    /**
+     * 创建所有清理提交方共用的任务登记组件。
+     *
+     * @param capacity 与终端和清理执行器共用的容量配置
+     * @return 共享的清理任务登记组件
+     * @throws IllegalArgumentException 容量不是正数
+     */
+    @Bean
+    SshTerminalCleanupTasks sshTerminalCleanupTasks(
+        @Value("${linkssh.ssh.terminal.max-terminals}") int capacity) {
+        return new SshTerminalCleanupTasks(capacity);
+    }
+
+    /**
+     * 创建使用专用清理执行器的共享提交组件。
+     *
+     * @param tasks    共享任务登记，防止同一操作被重复提交
+     * @param executor 明确选择的清理执行器，不使用检查调度器
+     * @return 共享清理提交组件
+     * @throws NullPointerException 任一依赖为空
+     */
+    @Bean
+    SshTerminalCleanupDispatcher sshTerminalCleanupDispatcher(
+        SshTerminalCleanupTasks tasks,
+        @Qualifier("sshTerminalCleanupExecutor") AsyncTaskExecutor executor) {
+        return new SshTerminalCleanupDispatcher(tasks, executor);
+    }
+
+    /**
+     * 创建所有清理提交与收集方共用的有界结果登记。
+     *
+     * @param capacity    与现有终端容量共用的结果位置上限
+     * @param diagnostics 已装配的终端清理最终诊断组件
+     * @return 共享的结果登记组件，不自动提交任务或启动扫描
+     * @throws IllegalArgumentException 容量不是正数
+     * @throws NullPointerException     诊断组件为空
+     */
+    @Bean
+    SshTerminalCleanupResults sshTerminalCleanupResults(
+        @Value("${linkssh.ssh.terminal.max-terminals}") int capacity,
+        SshTerminalCleanupDiagnostics diagnostics) {
+        return new SshTerminalCleanupResults(capacity, diagnostics);
+    }
+
+    /**
+     * 创建所有清理触发方共用的统一提交入口。
+     *
+     * @param results    共享结果登记，先取得位置再提交任务
+     * @param dispatcher 共享调度组件，复用任务去重和专用执行器
+     * @return 共享的清理提交入口，不启动任务或周期检查
+     * @throws NullPointerException 任一依赖为空
+     */
+    @Bean
+    SshTerminalCleanupSubmission sshTerminalCleanupSubmission(
+        SshTerminalCleanupResults results, SshTerminalCleanupDispatcher dispatcher) {
+        return new SshTerminalCleanupSubmission(results, dispatcher);
     }
 }

@@ -68,6 +68,11 @@ cause。确认请求仅携带 `confirmationId`，不接收任意可信指纹或�
 - 探测异常在丢弃 cause 的协议边界由 `DiagnosticRecorder` 记录一次有界脱敏诊断，响应仅带安全文案、稳定 code 和
   errorId；这不代表全项目日志设计均已落地。
 
+`internal.diagnostics.SanitizedTrace` 统一提供纯脱敏栈格式化，HTTP 记录器已复用。
+每异常最多保留 20 帧，包含根异常的关系最多 3 层，每异常最多展开 2 条 suppressed，
+单帧最多 512 字符，最终 UTF-8 文本不超过 8 KiB。它不读取异常消息，不修改原始异常链，
+也不写日志或生成 errorId；各最终边界仍负责日志级别、关联和避免重复记录。
+
 JSON 严格输入由 Bootstrap 配置：拒绝重复字段、未知字段、尾随 JSON、浮点转整数和标量宽松转换。Controller 保留各用例特有的结果映射，不建立通用
 CRUD 基类。
 
@@ -115,6 +120,43 @@ CRUD 基类。
 `sshTerminalCleanupExecutor` 使用虚拟工作线程，最大并发复用终端容量且无等待队列，
 满额时明确拒绝，不在提交线程执行阻塞清理。两者均由 Spring 初始化和销毁。
 取消 Future 不代表工作主体退出；本配置尚未登记周期任务，也未接入流生命周期停机。
+
+`SshTerminalCleanupTasks` 按 `operationId` 对待提交及运行中的清理任务去重并限制数量。
+原始 Ticket 区分提交前登记和主体开始：提交明确被拒绝时只能撤销未开始任务，运行中
+任务由工作线程在主体及必要异常处理结束后释放。迟到或其他组件的票据不能操作当前
+登记。任务登记独立于流登记，任务结束不表示 SSH 资源已释放，也不释放清理失败流的额度。
+
+`SshTerminalCleanupDispatcher` 组合任务登记与注入的 `AsyncTaskExecutor`：登记后提交，
+提交故障撤销未开始的票据，工作主体通过 finally 释放任务登记。重复或容量不足返回
+已有拒绝原因，执行器提交异常继续传播，清理异常及 suppressed 由内部 Future 保留。
+成功提交返回只读 Completion，不暴露取消能力；调用方必须保留句柄并观察结果，
+等待超时或中断不取消实际清理。该组件与任务登记由 `SshTerminalTaskConfiguration`
+装配为共享 Bean，通过 Qualifier 明确选择专用清理执行器；该装配不自动启动周期扫描或观察任务结果。
+
+`SshTerminalCleanupDiagnostics` 是清理失败的最终诊断组件，复用共享脱敏栈并返回诊断 UUID。
+日志携带固定操作名、operationId 和服务端关闭原因，不携带调用者身份或终端正文；
+清理本身超时/中断使用 WARN，其他技术故障使用 ERROR。结果所有者负责单次记录，
+正常关闭、普通取消事实和尚未取得的任务结果不调用此入口。
+
+`SshTerminalCleanupObservation` 保存单次 Accepted 的观察状态，每份结果必须由唯一
+观察对象持有。未就绪时返回空，成功结果或已诊断失败结果可重复读取；并发观察由一个
+处理者发布结果，其他观察者复用结果。观察超时或中断不取消任务，意外 Future 取消继续
+传播且不被缓存为清理完成。该组件不释放流额度。
+
+`SshTerminalCleanupResults` 在任务提交前预留有界结果位置，接收后绑定唯一观察对象，
+结果消费前持续计额。snapshot 返回不可变位置快照，collect 在锁外观察与诊断，
+再在锁内取得单次消费权；仅返回安全结果，不携带 Future 或原始异常。观察异常保留
+位置，明确未接收任务才允许撤销未绑定位置。结果位置释放不代表流资源已回收。
+该结果组件由 `SshTerminalTaskConfiguration` 在 `desktop-local` 下装配为共享 Bean，
+容量复用 `linkssh.ssh.terminal.max-terminals`，注入共享诊断组件；结果位置与任务登记
+独立计额。结果收集的生命周期所有者和周期检查链路仍待接入。
+
+`SshTerminalCleanupSubmission` 统一结果预留、任务提交和句柄绑定。重复或满额不提交
+新任务，明确未接收才撤销本次结果位置；普通提交异常保留原始原因及撤销故障。
+接收后的交接故障通过内部 HandoffFailure 保留原始位置和只读句柄，不撤销位置、
+取消任务或自动重试；严重故障不按普通提交拒绝处理。该入口由
+`SshTerminalTaskConfiguration` 在 `desktop-local` 下装配为共享 Bean，复用已有结果登记
+及专用清理调度组件。创建 Bean 不触发清理，也不负责释放流或 SSH 资源额度。
 
 `SshTerminalStreamConfiguration` 同时绑定 `SshTerminalStreamProperties`。部署前缀为
 `linkssh.ssh.terminal.stream`，默认值由配置类型维护：

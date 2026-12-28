@@ -1,16 +1,29 @@
 package com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh;
 
+import com.lavyoung.ai.linkssh.execution.SshSessionId;
+import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalCleanupDispatcher.Accepted;
+import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalCleanupDispatcher.Skipped;
+import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalCleanupObservation.Succeeded;
+import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalCleanupResults.Completed;
+import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalCleanupResults.Entry;
+import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalCleanupTasks.Rejection;
+import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStream.CloseReason;
+import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStreamRegistry.Reservation;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.NoSuchBeanDefinitionException;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.SmartLifecycle;
+import org.springframework.core.task.AsyncTaskExecutor;
+import org.springframework.core.task.SimpleAsyncTaskExecutor;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -29,7 +42,7 @@ class SshTerminalTaskConfigurationTest {
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
         .withInitializer(new ConfigDataApplicationContextInitializer())
-        .withUserConfiguration(SshTerminalTaskConfiguration.class)
+        .withUserConfiguration(SshTerminalTaskConfiguration.class, SshTerminalCleanupDiagnostics.class)
         .withPropertyValues("spring.profiles.active=desktop-local");
 
     @Test
@@ -37,7 +50,11 @@ class SshTerminalTaskConfigurationTest {
         runner.run(context -> {
             assertThat(context).hasNotFailed()
                 .hasSingleBean(ThreadPoolTaskExecutor.class)
-                .hasSingleBean(ThreadPoolTaskScheduler.class);
+                .hasSingleBean(ThreadPoolTaskScheduler.class)
+                .hasSingleBean(SshTerminalCleanupTasks.class)
+                .hasSingleBean(SshTerminalCleanupDispatcher.class)
+                .hasSingleBean(SshTerminalCleanupResults.class)
+                .hasSingleBean(SshTerminalCleanupSubmission.class);
             ThreadPoolTaskExecutor executor = context.getBean("sshTerminalCleanupExecutor", ThreadPoolTaskExecutor.class);
             ThreadPoolTaskScheduler scheduler = context.getBean("sshTerminalTaskScheduler", ThreadPoolTaskScheduler.class);
             assertSame(executor, context.getBean(ThreadPoolTaskExecutor.class));
@@ -49,9 +66,212 @@ class SshTerminalTaskConfigurationTest {
             assertEquals(0, executor.getActiveCount());
             assertEquals(1, scheduler.getScheduledThreadPoolExecutor().getCorePoolSize());
             assertTrue(scheduler.getScheduledThreadPoolExecutor().getQueue().isEmpty());
+            assertEquals(0, context.getBean(SshTerminalCleanupTasks.class).size());
+            assertEquals(0, context.getBean(SshTerminalCleanupResults.class).size());
             assertTrue(scheduler.getScheduledThreadPoolExecutor().getRemoveOnCancelPolicy());
             assertFalse(scheduler.getScheduledThreadPoolExecutor().getContinueExistingPeriodicTasksAfterShutdownPolicy());
             assertFalse(scheduler.getScheduledThreadPoolExecutor().getExecuteExistingDelayedTasksAfterShutdownPolicy());
+        });
+    }
+
+    @Test
+    void sharedResultsRetainFinishedTasksUntilTheirResultsAreConsumed() {
+        runner.withPropertyValues("linkssh.ssh.terminal.max-terminals=1").run(context -> {
+            assertThat(context).hasNotFailed();
+            SshTerminalCleanupResults results = context.getBean(SshTerminalCleanupResults.class);
+            assertSame(results, context.getBean("sshTerminalCleanupResults"));
+            SshTerminalCleanupDispatcher dispatcher = context.getBean(SshTerminalCleanupDispatcher.class);
+            Reservation reservation = reservation();
+            Entry entry = results.reserve(reservation, CloseReason.ATTACH_TIMEOUT).orElseThrow();
+            CountDownLatch entered = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            Accepted accepted = assertInstanceOf(Accepted.class, dispatcher.submit(reservation, () -> {
+                entered.countDown();
+                assertTrue(release.await(5, TimeUnit.SECONDS));
+                return null;
+            }));
+            try {
+                assertTrue(results.attach(entry, accepted.completion()));
+                assertTrue(entered.await(3, TimeUnit.SECONDS));
+                assertTrue(results.collect(entry).isEmpty());
+                assertTrue(context.getBean(SshTerminalCleanupResults.class)
+                    .reserve(reservation, CloseReason.SHUTDOWN).isEmpty());
+            } finally {
+                release.countDown();
+            }
+            accepted.completion().await(TimeUnit.SECONDS.toNanos(3));
+            assertEquals(0, context.getBean(SshTerminalCleanupTasks.class).size());
+            assertEquals(1, results.size());
+            assertTrue(results.reserve(reservation(), CloseReason.SHUTDOWN).isEmpty());
+            assertSame(Succeeded.INSTANCE, results.collect(entry).orElseThrow().outcome());
+            assertEquals(0, results.size());
+            assertTrue(results.collect(entry).isEmpty());
+        });
+    }
+
+    @Test
+    void resultCapacityUsesTheSameOverrideWithoutConsumingTaskCapacity() {
+        runner.withPropertyValues("linkssh.ssh.terminal.max-terminals=2").run(context -> {
+            assertThat(context).hasNotFailed();
+            SshTerminalCleanupResults results = context.getBean(SshTerminalCleanupResults.class);
+            assertEquals(2, context.getBean(ThreadPoolTaskExecutor.class).getMaxPoolSize());
+            Entry first = results.reserve(reservation(), CloseReason.SHUTDOWN).orElseThrow();
+            Entry second = results.reserve(reservation(), CloseReason.SHUTDOWN).orElseThrow();
+            assertTrue(results.reserve(reservation(), CloseReason.SHUTDOWN).isEmpty());
+            assertEquals(2, results.size());
+            assertEquals(0, context.getBean(SshTerminalCleanupTasks.class).size());
+            assertTrue(results.rejected(first));
+            assertTrue(results.rejected(second));
+        });
+    }
+
+    @Test
+    void resultAssemblyFailsWithoutTheDiagnosticDependency() {
+        new ApplicationContextRunner().withUserConfiguration(SshTerminalTaskConfiguration.class)
+            .withPropertyValues("spring.profiles.active=desktop-local", "linkssh.ssh.terminal.max-terminals=1")
+            .run(context -> assertThat(context).hasFailed().getFailure()
+                .hasRootCauseInstanceOf(NoSuchBeanDefinitionException.class));
+    }
+
+    @Test
+    void sharedSubmissionRetainsTheResultUntilItsConsumerFinishes() {
+        runner.withPropertyValues("linkssh.ssh.terminal.max-terminals=1").run(context -> {
+            assertThat(context).hasNotFailed();
+            SshTerminalCleanupSubmission submission = context.getBean(SshTerminalCleanupSubmission.class);
+            assertSame(submission, context.getBean("sshTerminalCleanupSubmission"));
+            SshTerminalCleanupResults results = context.getBean(SshTerminalCleanupResults.class);
+            SshTerminalCleanupTasks tasks = context.getBean(SshTerminalCleanupTasks.class);
+            Reservation reservation = reservation();
+            CountDownLatch entered = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            assertTrue(submission.submit(reservation, CloseReason.ATTACH_TIMEOUT, () -> {
+                entered.countDown();
+                assertTrue(release.await(5, TimeUnit.SECONDS));
+                return null;
+            }));
+            Entry entry = results.snapshot().getFirst();
+            try {
+                assertTrue(entered.await(3, TimeUnit.SECONDS));
+                assertTrue(results.collect(entry).isEmpty());
+                assertEquals(1, tasks.size());
+                SshTerminalCleanupSubmission anotherCaller = context.getBean(SshTerminalCleanupSubmission.class);
+                assertFalse(anotherCaller.submit(reservation, CloseReason.SHUTDOWN, () -> null));
+                assertFalse(anotherCaller.submit(reservation(), CloseReason.SHUTDOWN, () -> null));
+            } finally {
+                release.countDown();
+            }
+            await().atMost(3, TimeUnit.SECONDS).until(() -> tasks.size() == 0);
+            assertEquals(1, results.size());
+            assertFalse(submission.submit(reservation(), CloseReason.SHUTDOWN, () -> null));
+            assertSame(Succeeded.INSTANCE, collect(results, entry).outcome());
+            assertEquals(0, results.size());
+            assertTrue(results.collect(entry).isEmpty());
+        });
+    }
+
+    @Test
+    void allSubmissionCallersUseTheSameConfiguredCapacity() {
+        runner.withPropertyValues("linkssh.ssh.terminal.max-terminals=2").run(context -> {
+            assertThat(context).hasNotFailed();
+            SshTerminalCleanupSubmission firstCaller = context.getBean(SshTerminalCleanupSubmission.class);
+            SshTerminalCleanupSubmission secondCaller = context.getBean(SshTerminalCleanupSubmission.class);
+            assertSame(firstCaller, secondCaller);
+            SshTerminalCleanupResults results = context.getBean(SshTerminalCleanupResults.class);
+            SshTerminalCleanupTasks tasks = context.getBean(SshTerminalCleanupTasks.class);
+            CountDownLatch entered = new CountDownLatch(2);
+            CountDownLatch release = new CountDownLatch(1);
+            Callable<Void> cleanup = () -> {
+                entered.countDown();
+                assertTrue(release.await(5, TimeUnit.SECONDS));
+                return null;
+            };
+            try {
+                assertTrue(firstCaller.submit(reservation(), CloseReason.SHUTDOWN, cleanup));
+                assertTrue(secondCaller.submit(reservation(), CloseReason.SHUTDOWN, cleanup));
+                assertTrue(entered.await(3, TimeUnit.SECONDS));
+                assertFalse(firstCaller.submit(reservation(), CloseReason.SHUTDOWN, cleanup));
+                assertEquals(2, tasks.size());
+                assertEquals(2, results.size());
+            } finally {
+                release.countDown();
+            }
+            await().atMost(3, TimeUnit.SECONDS).until(() -> tasks.size() == 0);
+            assertEquals(2, results.size());
+            for (Entry entry : results.snapshot()) {
+                assertSame(Succeeded.INSTANCE, collect(results, entry).outcome());
+            }
+            assertEquals(0, results.size());
+        });
+    }
+
+    @Test
+    void qualifierSelectsCleanupExecutorEvenWhenAnotherExecutorIsPrimary() {
+        runner.withBean("unrelatedExecutor", SimpleAsyncTaskExecutor.class,
+                () -> new SimpleAsyncTaskExecutor("unrelated-"), definition -> definition.setPrimary(true))
+            .run(context -> {
+                assertThat(context).hasNotFailed();
+                assertEquals(3, context.getBeansOfType(AsyncTaskExecutor.class).size());
+                SshTerminalCleanupTasks tasks = context.getBean(SshTerminalCleanupTasks.class);
+                SshTerminalCleanupDispatcher dispatcher = context.getBean(SshTerminalCleanupDispatcher.class);
+                assertSame(tasks, context.getBean("sshTerminalCleanupTasks"));
+                assertSame(dispatcher, context.getBean("sshTerminalCleanupDispatcher"));
+                Accepted accepted = assertInstanceOf(Accepted.class,
+                    dispatcher.submit(reservation(), () -> {
+                        assertTrue(Thread.currentThread().isVirtual());
+                        assertTrue(Thread.currentThread().getName().startsWith("ssh-terminal-cleanup-"));
+                        assertFalse(Thread.holdsLock(tasks));
+                        return null;
+                    }));
+                accepted.completion().await(TimeUnit.SECONDS.toNanos(3));
+                assertEquals(0, tasks.size());
+                ThreadPoolTaskExecutor executor = context.getBean("sshTerminalCleanupExecutor", ThreadPoolTaskExecutor.class);
+                await().atMost(3, TimeUnit.SECONDS).until(() -> executor.getActiveCount() == 0);
+                SshTerminalCleanupSubmission submission = context.getBean(SshTerminalCleanupSubmission.class);
+                SshTerminalCleanupResults results = context.getBean(SshTerminalCleanupResults.class);
+                assertTrue(submission.submit(reservation(), CloseReason.SHUTDOWN, () -> {
+                    assertTrue(Thread.currentThread().isVirtual());
+                    assertTrue(Thread.currentThread().getName().startsWith("ssh-terminal-cleanup-"));
+                    return null;
+                }));
+                assertSame(Succeeded.INSTANCE, collect(results, results.snapshot().getFirst()).outcome());
+            });
+    }
+
+    @Test
+    void sharedDispatcherAndTaskRegistryHonorTheSameConfiguredCapacity() {
+        runner.withPropertyValues("linkssh.ssh.terminal.max-terminals=2").run(context -> {
+            assertThat(context).hasNotFailed();
+            SshTerminalCleanupTasks tasks = context.getBean(SshTerminalCleanupTasks.class);
+            SshTerminalCleanupDispatcher dispatcher = context.getBean(SshTerminalCleanupDispatcher.class);
+            assertEquals(2, context.getBean(ThreadPoolTaskExecutor.class).getMaxPoolSize());
+            CountDownLatch entered = new CountDownLatch(2);
+            CountDownLatch release = new CountDownLatch(1);
+            Callable<Void> cleanup = () -> {
+                entered.countDown();
+                assertTrue(release.await(5, TimeUnit.SECONDS));
+                return null;
+            };
+            Reservation firstEntry = reservation();
+            Accepted first = assertInstanceOf(Accepted.class, dispatcher.submit(firstEntry, cleanup));
+            Accepted second;
+            try {
+                second = assertInstanceOf(Accepted.class, dispatcher.submit(reservation(), cleanup));
+                assertTrue(entered.await(3, TimeUnit.SECONDS));
+                assertEquals(2, tasks.size());
+                SshTerminalCleanupDispatcher sameDispatcher = context.getBean(SshTerminalCleanupDispatcher.class);
+                Callable<Void> forbidden = () -> {
+                    throw new AssertionError("Skipped cleanup must not run");
+                };
+                assertSame(Rejection.ALREADY_REGISTERED,
+                    assertInstanceOf(Skipped.class, sameDispatcher.submit(firstEntry, forbidden)).reason());
+                assertSame(Rejection.CAPACITY_EXCEEDED,
+                    assertInstanceOf(Skipped.class, sameDispatcher.submit(reservation(), forbidden)).reason());
+            } finally {
+                release.countDown();
+            }
+            first.completion().await(TimeUnit.SECONDS.toNanos(3));
+            second.completion().await(TimeUnit.SECONDS.toNanos(3));
+            assertEquals(0, tasks.size());
         });
     }
 
@@ -191,7 +411,11 @@ class SshTerminalTaskConfigurationTest {
         new ApplicationContextRunner().withUserConfiguration(SshTerminalTaskConfiguration.class)
             .run(context -> assertThat(context).hasNotFailed()
                 .doesNotHaveBean(ThreadPoolTaskExecutor.class)
-                .doesNotHaveBean(ThreadPoolTaskScheduler.class));
+                .doesNotHaveBean(ThreadPoolTaskScheduler.class)
+                .doesNotHaveBean(SshTerminalCleanupTasks.class)
+                .doesNotHaveBean(SshTerminalCleanupDispatcher.class)
+                .doesNotHaveBean(SshTerminalCleanupResults.class)
+                .doesNotHaveBean(SshTerminalCleanupSubmission.class));
     }
 
     @Test
@@ -206,6 +430,20 @@ class SshTerminalTaskConfigurationTest {
                 scheduler.set(context.getBean("sshTerminalTaskScheduler", ThreadPoolTaskScheduler.class));
             });
         assertTrue(cleaned.get());
+    }
+
+    private static Completed collect(SshTerminalCleanupResults results, Entry entry) {
+        AtomicReference<Completed> completed = new AtomicReference<>();
+        await().atMost(3, TimeUnit.SECONDS).until(() -> {
+            java.util.Optional<Completed> observed = results.collect(entry);
+            observed.ifPresent(completed::set);
+            return observed.isPresent();
+        });
+        return completed.get();
+    }
+
+    private static Reservation reservation() {
+        return new Reservation(UUID.randomUUID(), UUID.randomUUID(), SshSessionId.newId());
     }
 
     /**
