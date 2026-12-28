@@ -1,6 +1,6 @@
 package com.lavyoung.ai.linkssh.interfaces.internal.rest.support;
 
-
+import com.lavyoung.ai.linkssh.interfaces.internal.protocol.UuidText;
 import org.jspecify.annotations.Nullable;
 import org.springframework.core.MethodParameter;
 import org.springframework.web.bind.support.WebDataBinderFactory;
@@ -19,6 +19,7 @@ import java.util.UUID;
  * 实例无请求状态，可由多个请求共享。</p>
  *
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
+ * @version 0.1.0
  * @since 0.1.0
  */
 public class LocalCallerSessionArgumentResolver implements HandlerMethodArgumentResolver {
@@ -42,32 +43,38 @@ public class LocalCallerSessionArgumentResolver implements HandlerMethodArgument
      * @param request       当前请求，只读取其 Principal
      * @param binderFactory 数据绑定工厂，本解析器不进行请求字段绑定
      * @return 当前请求的已认证会话上下文
-     * @throws SessionRequiredException 当身份缺失或不是完整 UUID 时抛出
+     * @throws SessionRequiredException 身份缺失或不是完整 UUID
      */
     @Override
-    public @Nullable Object resolveArgument(MethodParameter parameter, @Nullable ModelAndViewContainer container,
-                                            NativeWebRequest request, @Nullable WebDataBinderFactory binderFactory) {
+    public @Nullable Object resolveArgument(MethodParameter parameter, @Nullable ModelAndViewContainer container, NativeWebRequest request, @Nullable WebDataBinderFactory binderFactory) {
         Principal principal = request.getUserPrincipal();
         if (principal == null) {
             throw new SessionRequiredException();
         }
+
         String name = principal.getName();
-        if (name == null || name.length() != 36) {
+        if (name == null) {
             throw new SessionRequiredException();
         }
+
         UUID sessionId;
         try {
-            sessionId = UUID.fromString(name);
-        } catch (IllegalArgumentException e) {
+            sessionId = UuidText.parseCanonical(name);
+        } catch (IllegalArgumentException failure) {
             throw new SessionRequiredException();
         }
-        if (!sessionId.toString().equalsIgnoreCase(name)) {
-            throw new SessionRequiredException();
-        }
+
         return new CallerSession(sessionId);
     }
 
+    /**
+     * 表达当前请求缺少合法认证身份。
+     *
+     * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
+     * @version 0.1.0
+     */
     public static final class SessionRequiredException extends RuntimeException {
+
         @Serial
         private static final long serialVersionUID = 1L;
 

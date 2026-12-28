@@ -100,7 +100,8 @@ final class SshTerminalStreamRegistry {
      * @throws NullPointerException     当预留或结果为空时抛出
      * @throws IllegalArgumentException 当待发布结果的父连接或预算非法时抛出
      */
-    synchronized Publication publishOpened(Reservation reservation, SshTerminalManagement.Opened opened, long timeoutNanos) {
+    synchronized Publication publishOpened(
+        Reservation reservation, SshTerminalManagement.Opened opened, long timeoutNanos) {
         Objects.requireNonNull(reservation, "Stream reservation must not be null");
         Objects.requireNonNull(opened, "Opened terminal must not be null");
 
@@ -139,7 +140,8 @@ final class SshTerminalStreamRegistry {
      * @throws NullPointerException     当预留或打开结果为空时抛出
      * @throws IllegalArgumentException 当待接收结果的父连接不匹配时抛出
      */
-    synchronized Optional<CloseHandle> beginOpenCompensation(Reservation reservation, SshTerminalManagement.Opened opened) {
+    synchronized Optional<CloseHandle> beginOpenCompensation(
+        Reservation reservation, SshTerminalManagement.Opened opened) {
         Objects.requireNonNull(reservation, "Stream reservation must not be null");
         Objects.requireNonNull(opened, "Opened terminal must not be null");
 
@@ -373,6 +375,27 @@ final class SshTerminalStreamRegistry {
     private Optional<SshTerminalStream> findOpening(Reservation reservation) {
         return findCurrent(reservation)
             .filter(stream -> stream.state() == OPENING);
+    }
+
+    /**
+     * 查询已经超过绑定期限的原始预留，供生命周期检查在锁外处理。
+     *
+     * <p>在同一把锁内使用单调时钟判断期限，返回不可变快照。
+     * 查询不取得关闭执行权，不修改状态或释放额度；执行清理前仍须通过
+     * beginClose 复核原始预留及当前关闭条件。停止后由停机流程统一清理。</p>
+     *
+     * @return 当前超时流的原始预留快照，没有候选或已停止时为空列表
+     */
+    synchronized List<Reservation> findAttachTimeoutCandidates() {
+        if (stopping) {
+            return List.of();
+        }
+
+        long nowNanos = System.nanoTime();
+        return byOperation.values().stream()
+            .filter(stream -> stream.isAttachExpired(nowNanos))
+            .map(SshTerminalStream::reservation)
+            .toList();
     }
 
     /**

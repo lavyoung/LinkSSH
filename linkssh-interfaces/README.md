@@ -14,7 +14,8 @@ internal/
 │   ├── host/      # 主机 Controller 与 request/response DTO
 │   ├── ssh/       # 凭据、主机信任、会话、终端 Controller 及 DTO
 │   └── support/   # 问题响应、I18n、身份解析与协议异常映射
-└── websocket/ssh/ # 终端流预留、双索引和绑定期限判断
+├── protocol/     # REST 与 WebSocket 共用的规范 UUID 文本解析
+└── websocket/ssh/ # 终端流生命周期、二进制消息及客户端 JSON 控制消息
 ```
 
 根包还公开 `CallerSessionValidity`，供长连接按可信会话标识重复检查有效性，
@@ -92,8 +93,66 @@ CRUD 基类。
 流归属检查只决定能否访问该流。真实终端的访问权限、父连接占位、通道清理和终端额度由
 [Execution](../linkssh-execution/README.md) 管理。传输层仅通过 `SshTerminalManagement` 请求关闭终端。
 
+`SshTerminalStreamService` 协调流打开、发布和待绑定终端的关闭。包内打开入口复用
+`OpenCommand` / `OpenResult`，服务端 `OpenPolicy` 提供会话有效性检查、绑定预算和独立补偿预算。
+网络打开前预留流额度，收到 `Opened` 后复核身份与打开总预算，再进入 `WAITING_ATTACH`。
+打开未交付时的候选资源由 Execution 回收；交付后无法发布时，通过原预留取得补偿执行权，
+复用正常关闭流程。补偿失败保留终端引用、原始故障及流额度，隐藏终端仅允许内部停机流程重试。
+身份检查、用例调用和结果等待均在注册表锁外执行。绑定与握手共享从发布开始的有限预算，
+失败补偿可使用独立预算，整个操作的耗时包含必要补偿。
+
+显式关闭按调用者和终端校验归属，包内关闭按原始预留和服务端原因校验登记。
+两种入口共用 `closeWithinBudget`，将登记查询耗时计入同一预算，只有取得执行权
+的一方调用 Execution；其他调用方在锁外等待共享结果。等待超时不取消实际清理，
+自动超时请求不重试 `CLEANUP_FAILED`，清理失败仍保留登记和额度。
+
+`SshTerminalStreamConfiguration` 在 `desktop-local` 下将注册表和流服务装配为共享 Bean，
+流容量复用 `linkssh.ssh.terminal.max-terminals`，实际终端操作注入 Execution 的
+`SshTerminalManagement`。配置装配本身不打开 SSH 连接，也不启动流检查或传输任务。
+
+`SshTerminalTaskConfiguration` 在 `desktop-local` 下装配专用任务组件：
+`sshTerminalTaskScheduler` 负责轻量周期检查，使用单个平台线程；
+`sshTerminalCleanupExecutor` 使用虚拟工作线程，最大并发复用终端容量且无等待队列，
+满额时明确拒绝，不在提交线程执行阻塞清理。两者均由 Spring 初始化和销毁。
+取消 Future 不代表工作主体退出；本配置尚未登记周期任务，也未接入流生命周期停机。
+
+`SshTerminalStreamConfiguration` 同时绑定 `SshTerminalStreamProperties`。部署前缀为
+`linkssh.ssh.terminal.stream`，默认值由配置类型维护：
+
+| 参数             | 默认值 | 职责                                             |
+|------------------|--------|--------------------------------------------------|
+| `attach-timeout` | `10s`  | 从发布 WAITING_ATTACH 起计算的绑定与握手共享预算 |
+| `check-interval` | `1s`   | 生命周期检查任务的间隔，不承诺精确回收时限       |
+
+Boot 启动时拒绝非正时长、无法表示为 long 纳秒的值及超过绑定预算的检查周期。
+这些参数与 HTTP 打开/关闭预算、Execution 后台清理预算分开维护。
+
+注册表通过 `findAttachTimeoutCandidates()` 查询到期的原始预留，返回不可变快照。
+查询不改变状态或释放额度，停止后返回空列表；后续清理仍须通过 `beginClose` 复核
+原始登记和关闭条件。关闭中与清理失败的流不会被周期扫描重复选入。
+
 当前 HTTP 入口直接调用终端用例，尚未接入流登记、WebSocket 绑定和未绑定超时回收。
-应显式关闭终端或由进程停止清理。流收尾条件见 [ADR-0016 第 3 节](../docs/adr/0016-terminal-stream-ownership-and-flow-control.md)。
+流服务打开入口暂时保持包级可见，需在生命周期检查和错误映射就绪后与关闭入口一起接线。
+使用当前 HTTP 入口时应显式关闭终端或由进程停止清理。
+流收尾条件见 [ADR-0016 第 3 节](../docs/adr/0016-terminal-stream-ownership-and-flow-control.md)。
+
+二进制 Codec 校验完整消息的版本、方向、位置和长度，正文复用可关闭的
+`SshTerminalData`。客户端控制 Codec 从注入的 `JsonMapper` 派生不可变
+`ObjectReader`，固定重复字段及尾随 JSON 拒绝，校验 UTF-8 字节上限、字段集合与数值格式。
+两类 Codec 均不执行 SSH 操作，也不替代流服务的连接归属、输入顺序、输出 ACK 或心跳匹配校验。
+服务端控制消息使用独立的 SshTerminalServerControl 表达，包含 Ready、
+InputWritten、Resized、Ping、End 和 Failure。类型构造不改变流状态，也不执行网络发送。
+SshTerminalServerControlCodec 从共享 Mapper 派生不可变 ObjectWriter，
+按固定字段输出紧凑 JSON，序号及位置使用十进制字符串，尺寸使用 JSON 整数。
+收发两端通过 SshTerminalControlProtocol 共用控制消息字节上限与 UTF-8 校验。
+`SshTerminalProtocolConfiguration` 将两个 JSON Codec 注册为单例 Bean，
+共用 Spring Boot 提供或部署方明确替换的 `JsonMapper`。协议配置不依赖本地桌面
+Profile，不创建 SSH 连接、流任务或 WebSocket 路由。
+Failure 仅编码受控 FailureCode 和可选 errorId，技术故障必须携带诊断关联标识。
+字段非空检查不证明诊断已记录，消息构造和编码也不承担原始异常记录及实际连接关闭。
+规范 UUID 解析统一通过 `internal.protocol.UuidText`，认证入口保留大小写兼容，
+心跳入口额外要求小写文本。协议样本见[二进制消息](../docs/development/terminal-binary-protocol.md)
+与[控制消息](../docs/development/terminal-control-protocol.md)。
 
 ## 验证
 
