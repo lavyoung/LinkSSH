@@ -28,6 +28,7 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.Stream;
 
@@ -72,7 +73,7 @@ class SshTerminalCleanupDiagnosticsTest {
         new ApplicationContextRunner().withUserConfiguration(DiagnosticScanConfiguration.class)
             .run(context -> {
                 assertThat(context).hasNotFailed().hasSingleBean(SshTerminalCleanupDiagnostics.class)
-                    .doesNotHaveBean(SshTerminalCleanupDispatcher.class)
+                    .doesNotHaveBean(SshTerminalCleanupCoordinator.class)
                     .doesNotHaveBean(SshTerminalStreamService.class);
                 assertSame(context.getBean(SshTerminalCleanupDiagnostics.class),
                     context.getBean(SshTerminalCleanupDiagnostics.class));
@@ -142,6 +143,51 @@ class SshTerminalCleanupDiagnosticsTest {
         assertEquals("Terminal cleanup diagnostic unavailable; operationId=" + entry.operationId()
             + "; errorId=" + id + System.lineSeparator(), actual);
         assertFalse(actual.contains("SYNTHETIC_"));
+        assertTrue(appender.list.isEmpty());
+    }
+
+    @Test
+    void checkFailureIsSanitizedAndKeepsItsOriginalCause() {
+        RuntimeException raw = new RejectedExecutionException("SYNTHETIC_REJECTION_MARKER");
+        UUID id = diagnostics.recordCheckFailure(raw, entry, CloseReason.SHUTDOWN);
+        assertEquals(1, appender.list.size());
+        ILoggingEvent event = appender.list.getFirst();
+        assertEquals(Level.WARN, event.getLevel());
+        assertNull(event.getThrowableProxy());
+        assertTrue(event.getFormattedMessage().contains("operation=ssh.terminal.check"));
+        assertTrue(event.getFormattedMessage().contains("errorId=" + id));
+        assertFalse(event.getFormattedMessage().contains("SYNTHETIC_"));
+        assertFalse(event.getFormattedMessage().contains(entry.callerSessionId().toString()));
+    }
+
+    @Test
+    void rollbackFailureUpgradesRejectionToErrorWithoutDiscardingTheTree() {
+        RuntimeException raw = new RejectedExecutionException("SYNTHETIC_REJECTION_MARKER");
+        RuntimeException related = new IllegalStateException("SYNTHETIC_ROLLBACK_MARKER");
+        raw.addSuppressed(related);
+        diagnostics.recordCheckFailure(raw, entry, CloseReason.SHUTDOWN);
+        assertEquals(Level.ERROR, appender.list.getFirst().getLevel());
+        assertSame(related, raw.getSuppressed()[0]);
+        assertFalse(appender.list.getFirst().getFormattedMessage().contains("SYNTHETIC_"));
+    }
+
+    @Test
+    void lifecycleFailureAndIncompleteShutdownUseControlledInformation() {
+        UUID id = diagnostics.recordLifecycleFailure(new IllegalStateException("SYNTHETIC_GLOBAL_MARKER"));
+        diagnostics.shutdownIncomplete(2, 1);
+        assertEquals(2, appender.list.size());
+        assertEquals(Level.ERROR, appender.list.getFirst().getLevel());
+        assertTrue(appender.list.getFirst().getFormattedMessage().contains("errorId=" + id));
+        assertFalse(appender.list.getFirst().getFormattedMessage().contains("SYNTHETIC_"));
+        assertEquals(Level.WARN, appender.list.getLast().getLevel());
+        assertEquals("Terminal stream shutdown incomplete; streams=2; cleanups=1",
+            appender.list.getLast().getFormattedMessage());
+    }
+
+    @Test
+    void nullLifecycleFailureProducesNoEvent() {
+        assertThrows(NullPointerException.class, () -> diagnostics.recordLifecycleFailure(null));
+        assertThrows(NullPointerException.class, () -> diagnostics.recordCheckFailure(null, entry, CloseReason.SHUTDOWN));
         assertTrue(appender.list.isEmpty());
     }
 

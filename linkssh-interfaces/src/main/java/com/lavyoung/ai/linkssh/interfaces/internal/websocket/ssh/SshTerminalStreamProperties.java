@@ -11,14 +11,15 @@ import org.springframework.validation.annotation.Validated;
 import java.time.Duration;
 
 /**
- * 集中维护终端流发布后的绑定期限与生命周期检查周期。
+ * 集中维护终端流绑定期限、检查周期和共享停机等待预算。
  *
  * <p>由 Spring Boot 绑定部署配置，并在装配时执行 Bean Validation。
- * 两项时长必须为正且能够表示为 long 纳秒，检查周期不能超过绑定预算。
- * 本配置不启动调度任务，也不代替操作入口的即时截止时间检查。</p>
+ * 所有时长必须为正且能够表示为 long 纳秒，检查周期不能超过绑定预算。
+ * 本配置不启动任务，等待预算耗尽也不表示资源已释放或任务已退出。</p>
  *
- * @param attachTimeout 从发布 WAITING_ATTACH 起计算的绑定与握手共享预算
- * @param checkInterval 生命周期检查任务的执行间隔，不是精确回收时限
+ * @param attachTimeout   从发布 WAITING_ATTACH 起计算的绑定与握手共享预算
+ * @param checkInterval   生命周期检查任务的执行间隔，不是精确回收时限
+ * @param shutdownTimeout 所有流在停止阶段共用的等待预算，不按流逐个累计
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
  * @version 0.1.0
  */
@@ -28,7 +29,9 @@ public record SshTerminalStreamProperties(
     @DefaultValue("10s") @NotNull @DurationMin(nanos = 1)
     @DurationMax(nanos = Long.MAX_VALUE) Duration attachTimeout,
     @DefaultValue("1s") @NotNull @DurationMin(nanos = 1)
-    @DurationMax(nanos = Long.MAX_VALUE) Duration checkInterval) {
+    @DurationMax(nanos = Long.MAX_VALUE) Duration checkInterval,
+    @DefaultValue("5s") @NotNull @DurationMin(nanos = 1)
+    @DurationMax(nanos = Long.MAX_VALUE) Duration shutdownTimeout) {
 
     /**
      * 校验检查周期与绑定预算的关系。

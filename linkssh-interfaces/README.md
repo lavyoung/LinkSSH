@@ -119,55 +119,37 @@ CRUD 基类。
 `sshTerminalTaskScheduler` 负责轻量周期检查，使用单个平台线程；
 `sshTerminalCleanupExecutor` 使用虚拟工作线程，最大并发复用终端容量且无等待队列，
 满额时明确拒绝，不在提交线程执行阻塞清理。两者均由 Spring 初始化和销毁。
-取消 Future 不代表工作主体退出；本配置尚未登记周期任务，也未接入流生命周期停机。
+取消 Future 不代表工作主体退出；配置只提供任务资源，周期登记与停机顺序由生命周期所有者管理。
 
-`SshTerminalCleanupTasks` 按 `operationId` 对待提交及运行中的清理任务去重并限制数量。
-原始 Ticket 区分提交前登记和主体开始：提交明确被拒绝时只能撤销未开始任务，运行中
-任务由工作线程在主体及必要异常处理结束后释放。迟到或其他组件的票据不能操作当前
-登记。任务登记独立于流登记，任务结束不表示 SSH 资源已释放，也不释放清理失败流的额度。
+按 [ADR-0017](../docs/adr/0017-cohesive-terminal-cleanup-and-lifecycle.md) 收拢清理与生命周期：
 
-`SshTerminalCleanupDispatcher` 组合任务登记与注入的 `AsyncTaskExecutor`：登记后提交，
-提交故障撤销未开始的票据，工作主体通过 finally 释放任务登记。重复或容量不足返回
-已有拒绝原因，执行器提交异常继续传播，清理异常及 suppressed 由内部 Future 保留。
-成功提交返回只读 Completion，不暴露取消能力；调用方必须保留句柄并观察结果，
-等待超时或中断不取消实际清理。该组件与任务登记由 `SshTerminalTaskConfiguration`
-装配为共享 Bean，通过 Qualifier 明确选择专用清理执行器；该装配不自动启动周期扫描或观察任务结果。
+- `SshTerminalCleanupCoordinator` 独占一张有界任务表，完整私有 `FutureTask` 在提交前
+  创建和登记，复用 Spring 专用执行器。重复或满额不提交，拒绝只撤销未开始的本次任务。
+  工作主体实际退出后在锁外观察结果，失败脱敏诊断一次，观察完成才归还任务位置。
+  Future 不向外暴露取消能力，清理失败仍由流注册表保留资源额度。
+- `SshTerminalStreamLifecycle` 使用 `SmartLifecycle` 和固定延迟 `TaskScheduler`，
+  统一结果收集、绑定超时、停机封闭及共享预算排空。停机早于清理执行器；每条流最多
+  接收一次本轮停机尝试，已在运行的任务先观察。中断或超时保留登记并报告未完成。
+- `SshTerminalCleanupDiagnostics` 复用共享脱敏栈，分别记录清理、提交和全局生命周期
+  故障；不输出异常消息或终端正文。日志故障使用受控控制台兜底，不改变资源状态。
 
-`SshTerminalCleanupDiagnostics` 是清理失败的最终诊断组件，复用共享脱敏栈并返回诊断 UUID。
-日志携带固定操作名、operationId 和服务端关闭原因，不携带调用者身份或终端正文；
-清理本身超时/中断使用 WARN，其他技术故障使用 ERROR。结果所有者负责单次记录，
-正常关闭、普通取消事实和尚未取得的任务结果不调用此入口。
-
-`SshTerminalCleanupObservation` 保存单次 Accepted 的观察状态，每份结果必须由唯一
-观察对象持有。未就绪时返回空，成功结果或已诊断失败结果可重复读取；并发观察由一个
-处理者发布结果，其他观察者复用结果。观察超时或中断不取消任务，意外 Future 取消继续
-传播且不被缓存为清理完成。该组件不释放流额度。
-
-`SshTerminalCleanupResults` 在任务提交前预留有界结果位置，接收后绑定唯一观察对象，
-结果消费前持续计额。snapshot 返回不可变位置快照，collect 在锁外观察与诊断，
-再在锁内取得单次消费权；仅返回安全结果，不携带 Future 或原始异常。观察异常保留
-位置，明确未接收任务才允许撤销未绑定位置。结果位置释放不代表流资源已回收。
-该结果组件由 `SshTerminalTaskConfiguration` 在 `desktop-local` 下装配为共享 Bean，
-容量复用 `linkssh.ssh.terminal.max-terminals`，注入共享诊断组件；结果位置与任务登记
-独立计额。结果收集的生命周期所有者和周期检查链路仍待接入。
-
-`SshTerminalCleanupSubmission` 统一结果预留、任务提交和句柄绑定。重复或满额不提交
-新任务，明确未接收才撤销本次结果位置；普通提交异常保留原始原因及撤销故障。
-接收后的交接故障通过内部 HandoffFailure 保留原始位置和只读句柄，不撤销位置、
-取消任务或自动重试；严重故障不按普通提交拒绝处理。该入口由
-`SshTerminalTaskConfiguration` 在 `desktop-local` 下装配为共享 Bean，复用已有结果登记
-及专用清理调度组件。创建 Bean 不触发清理，也不负责释放流或 SSH 资源额度。
+生命周期 `isAutoStartup()` 当前为 false：组件装配不启动检查，HTTP/WS 接线及
+Java/原生联合停机预算验收后再启用自动启动。显式启动后的容器关闭会执行流停机，
+运行资源仍由 Execution 独占。未发布的旧任务票据、结果位置和交接异常已移除。
 
 `SshTerminalStreamConfiguration` 同时绑定 `SshTerminalStreamProperties`。部署前缀为
 `linkssh.ssh.terminal.stream`，默认值由配置类型维护：
 
-| 参数             | 默认值 | 职责                                             |
-|------------------|--------|--------------------------------------------------|
-| `attach-timeout` | `10s`  | 从发布 WAITING_ATTACH 起计算的绑定与握手共享预算 |
-| `check-interval` | `1s`   | 生命周期检查任务的间隔，不承诺精确回收时限       |
+| 参数               | 默认值 | 职责                                             |
+|--------------------|--------|--------------------------------------------------|
+| `attach-timeout`   | `10s`  | 从发布 WAITING_ATTACH 起计算的绑定与握手共享预算 |
+| `check-interval`   | `1s`   | 生命周期检查任务的间隔，不承诺精确回收时限       |
+| `shutdown-timeout` | `5s`   | 所有流在停止阶段共用的等待预算，不按流逐个累计   |
 
 Boot 启动时拒绝非正时长、无法表示为 long 纳秒的值及超过绑定预算的检查周期。
 这些参数与 HTTP 打开/关闭预算、Execution 后台清理预算分开维护。
+共享停机预算已由生命周期组件的显式停止流程消费；等待耗尽不能作为任务退出
+或资源释放的证据，自动启动及 Java 与原生进程的联合停止预算仍按 ADR-0016 后续验收。
 
 注册表通过 `findAttachTimeoutCandidates()` 查询到期的原始预留，返回不可变快照。
 查询不改变状态或释放额度，停止后返回空列表；后续清理仍须通过 `beginClose` 复核

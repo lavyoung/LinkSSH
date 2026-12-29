@@ -50,6 +50,7 @@ ADR 编号一经使用不得重复。决策变化时新增 ADR，不重写历史
 | [0014](0014-desktop-local-and-platform-assembly.md)        | 分离本地桌面通用装配与平台密钥存储                 | Accepted |
 | [0015](0015-interactive-terminal-transport.md)             | 交互终端传输、认证与消费确认                       | Accepted |
 | [0016](0016-terminal-stream-ownership-and-flow-control.md) | 终端流所有权、消费确认与有界关闭                   | Accepted |
+| [0017](0017-cohesive-terminal-cleanup-and-lifecycle.md)    | 收拢终端清理与生命周期管理                         | Accepted |
 
 ## 模板
 

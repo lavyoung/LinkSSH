@@ -3,72 +3,84 @@ package com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh;
 import com.lavyoung.ai.linkssh.interfaces.internal.diagnostics.SanitizedTrace;
 import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStream.CloseReason;
 import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStreamRegistry.Reservation;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.slf4j.spi.LoggingEventBuilder;
+import lombok.extern.slf4j.Slf4j;
+import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Component;
 
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeoutException;
 
 /**
- * 在终端清理的最终失败边界记录关联诊断。
+ * 终端清理及生命周期的最终脱敏诊断，调用者负责记录归属。
  *
- * <p>仅用于已经确认失败的清理结果。正常关闭、用户取消事实及仍在等待中的
- * 清理不调用本入口。调用方负责同一故障只记录一次，并在此之前保留原始异常链。
- * 脱敏栈复用 SanitizedTrace，不记录调用者身份或终端输入输出。</p>
+ * <p>不记录调用者身份、异常消息或终端正文；诊断不改变资源状态。</p>
  *
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
  * @version 0.1.0
  */
+@Slf4j
 @Component
 final class SshTerminalCleanupDiagnostics {
 
     /**
-     * 终端清理最终处理边界使用的日志。
+     * 为真实任务失败记录一次诊断，保持原有清理日志契约。
      */
-    private static final Logger LOG =
-        LoggerFactory.getLogger(SshTerminalCleanupDiagnostics.class);
+    UUID recordAndGenerateErrorId(Throwable raw, Reservation reservation, CloseReason reason) {
+        return record(raw, "ssh.terminal.cleanup", Objects.requireNonNull(reservation),
+            Objects.requireNonNull(reason), false);
+    }
 
     /**
-     * 由服务端固定的操作名，不接收客户端输入。
+     * 提交故障在触发边界诊断，协调器保留已开始的任务。
      */
-    private static final String OPERATION = "ssh.terminal.cleanup";
+    UUID recordCheckFailure(Throwable raw, Reservation reservation, CloseReason reason) {
+        return record(raw, "ssh.terminal.check", Objects.requireNonNull(reservation),
+            Objects.requireNonNull(reason), true);
+    }
 
     /**
-     * 在最终处理清理失败、即将丢弃原始异常链前记录一次诊断。
-     *
-     * <p>清理本身超时或中断使用 WARN，其他技术故障使用 ERROR。
-     * 日志故障只输出受控关联信息，不替代调用方持有的原始清理故障。</p>
-     *
-     * @param raw         结果观察方取得的原始清理异常，保留 cause 与 suppressed
-     * @param reservation 对应操作的原始流预留
-     * @param reason      由服务端确定的关闭原因
-     * @return 已用于本次诊断的 UUID，供后续故障关联
-     * @throws NullPointerException 任一参数为空
+     * 全局检查或停机故障不虚构流身份。
      */
-    UUID recordAndGenerateErrorId(
-        Throwable raw, Reservation reservation, CloseReason reason) {
+    UUID recordLifecycleFailure(Throwable raw) {
+        return record(raw, "ssh.terminal.lifecycle", null, null, true);
+    }
 
-        Objects.requireNonNull(raw, "Cleanup failure must not be null");
-        Objects.requireNonNull(reservation, "Stream reservation must not be null");
-        Objects.requireNonNull(reason, "Cleanup reason must not be null");
+    /**
+     * 报告未完成的停止事实，不把超时或中断当作清理成功。
+     */
+    void shutdownIncomplete(int streams, int tasks) {
+        try {
+            log.warn("Terminal stream shutdown incomplete; streams={}; cleanups={}", streams, tasks);
+        } catch (RuntimeException failure) {
+            System.err.println("Terminal stream shutdown incomplete; streams=" + streams + "; cleanups=" + tasks);
+        }
+    }
 
+    private UUID record(Throwable raw, String operation, @Nullable Reservation reservation,
+                        @Nullable CloseReason reason, boolean lifecycle) {
+        Objects.requireNonNull(raw, "Diagnostic failure must not be null");
         UUID errorId = UUID.randomUUID();
         try {
             String trace = SanitizedTrace.format(raw);
-            LoggingEventBuilder event =
-                raw instanceof InterruptedException || raw instanceof TimeoutException
-                    ? LOG.atWarn() : LOG.atError();
-
-            event.log(
-                "Terminal cleanup failed; operation={}; operationId={}; reason={}; errorId={}; sanitizedTrace={}",
-                OPERATION, reservation.operationId(), reason.name(), errorId, trace);
+            boolean warning = lifecycle
+                ? raw instanceof RejectedExecutionException && raw.getSuppressed().length == 0
+                : raw instanceof InterruptedException || raw instanceof TimeoutException;
+            if (reservation == null) {
+                log.atError().log("Terminal lifecycle failed; operation={}; errorId={}; sanitizedTrace={}",
+                    operation, errorId, trace);
+            } else {
+                String template = lifecycle
+                    ? "Terminal stream check failed; operation={}; operationId={}; reason={}; errorId={}; sanitizedTrace={}"
+                    : "Terminal cleanup failed; operation={}; operationId={}; reason={}; errorId={}; sanitizedTrace={}";
+                (warning ? log.atWarn() : log.atError()).log(template,
+                    operation, reservation.operationId(), reason.name(), errorId, trace);
+            }
         } catch (RuntimeException failure) {
-            System.err.println(
-                "Terminal cleanup diagnostic unavailable; operationId="
-                    + reservation.operationId() + "; errorId=" + errorId);
+            String scope = lifecycle ? "lifecycle" : "cleanup";
+            String correlation = reservation == null ? "" : "operationId=" + reservation.operationId() + "; ";
+            System.err.println("Terminal " + scope + " diagnostic unavailable; " + correlation + "errorId=" + errorId);
         }
         return errorId;
     }

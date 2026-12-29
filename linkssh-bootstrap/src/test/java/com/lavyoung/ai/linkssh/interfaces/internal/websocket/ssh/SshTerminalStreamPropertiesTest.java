@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.context.properties.bind.validation.BindValidationException;
+import org.springframework.boot.convert.ApplicationConversionService;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
@@ -30,7 +31,10 @@ class SshTerminalStreamPropertiesTest {
     private final SshTerminalManagement terminals = mock(SshTerminalManagement.class);
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
         .withInitializer(new ConfigDataApplicationContextInitializer())
-        .withUserConfiguration(SshTerminalStreamConfiguration.class)
+        .withInitializer(context -> context.getBeanFactory()
+            .setConversionService(ApplicationConversionService.getSharedInstance()))
+        .withUserConfiguration(SshTerminalStreamConfiguration.class,
+            SshTerminalTaskConfiguration.class, SshTerminalCleanupDiagnostics.class)
         .withBean(SshTerminalManagement.class, () -> terminals)
         .withPropertyValues("spring.profiles.active=desktop-local");
 
@@ -41,6 +45,7 @@ class SshTerminalStreamPropertiesTest {
             SshTerminalStreamProperties properties = context.getBean(SshTerminalStreamProperties.class);
             assertEquals(Duration.ofSeconds(10), properties.attachTimeout());
             assertEquals(Duration.ofSeconds(1), properties.checkInterval());
+            assertEquals(Duration.ofSeconds(5), properties.shutdownTimeout());
             assertEquals(0, context.getBean(SshTerminalStreamRegistry.class).size());
         });
         verifyNoInteractions(terminals);
@@ -48,19 +53,21 @@ class SshTerminalStreamPropertiesTest {
 
     @Test
     void deploymentOverridesBindToTheSameImmutablePropertiesBean() {
-        runner.withPropertyValues(PREFIX + "attach-timeout=7s", PREFIX + "check-interval=250ms")
+        runner.withPropertyValues(PREFIX + "attach-timeout=7s", PREFIX + "check-interval=250ms",
+                PREFIX + "shutdown-timeout=2s")
             .run(context -> {
                 assertThat(context).hasNotFailed().hasSingleBean(SshTerminalStreamProperties.class);
                 SshTerminalStreamProperties properties = context.getBean(SshTerminalStreamProperties.class);
                 assertEquals(Duration.ofSeconds(7), properties.attachTimeout());
                 assertEquals(Duration.ofMillis(250), properties.checkInterval());
+                assertEquals(Duration.ofSeconds(2), properties.shutdownTimeout());
             });
         verifyNoInteractions(terminals);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"attach-timeout=0s", "attach-timeout=-1ns",
-        "check-interval=0s", "check-interval=-1s"})
+        "check-interval=0s", "check-interval=-1s", "shutdown-timeout=0s", "shutdown-timeout=-1ns"})
     void nonPositiveDurationsFailDuringBootBinding(String setting) {
         runner.withPropertyValues(PREFIX + setting).run(context -> {
             assertThat(context).hasFailed().getFailure().hasRootCauseInstanceOf(BindValidationException.class);
@@ -73,7 +80,7 @@ class SshTerminalStreamPropertiesTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"attach-timeout", "check-interval"})
+    @ValueSource(strings = {"attach-timeout", "check-interval", "shutdown-timeout"})
     void durationsBeyondLongNanosecondsAreRejectedBeforeRuntimeConversion(String property) {
         String overflow = Duration.ofNanos(Long.MAX_VALUE).plusNanos(1).toString();
         runner.withPropertyValues(PREFIX + property + "=" + overflow).run(context -> {
@@ -87,13 +94,15 @@ class SshTerminalStreamPropertiesTest {
     }
 
     @Test
-    void exactlyOneNanosecondIsValidForBothDurations() {
-        runner.withPropertyValues(PREFIX + "attach-timeout=1ns", PREFIX + "check-interval=1ns")
+    void exactlyOneNanosecondIsValidForAllDurations() {
+        runner.withPropertyValues(PREFIX + "attach-timeout=1ns", PREFIX + "check-interval=1ns",
+                PREFIX + "shutdown-timeout=1ns")
             .run(context -> {
                 assertThat(context).hasNotFailed();
                 SshTerminalStreamProperties properties = context.getBean(SshTerminalStreamProperties.class);
                 assertEquals(1, properties.attachTimeout().toNanos());
                 assertEquals(1, properties.checkInterval().toNanos());
+                assertEquals(1, properties.shutdownTimeout().toNanos());
             });
     }
 
@@ -101,11 +110,12 @@ class SshTerminalStreamPropertiesTest {
     void longMaxNanosecondsIsAcceptedWithoutOverflow() {
         String maximum = Duration.ofNanos(Long.MAX_VALUE).toString();
         runner.withPropertyValues(PREFIX + "attach-timeout=" + maximum,
-            PREFIX + "check-interval=" + maximum).run(context -> {
+            PREFIX + "check-interval=" + maximum, PREFIX + "shutdown-timeout=" + maximum).run(context -> {
             assertThat(context).hasNotFailed();
             SshTerminalStreamProperties properties = context.getBean(SshTerminalStreamProperties.class);
             assertEquals(Long.MAX_VALUE, properties.attachTimeout().toNanos());
             assertEquals(Long.MAX_VALUE, properties.checkInterval().toNanos());
+            assertEquals(Long.MAX_VALUE, properties.shutdownTimeout().toNanos());
         });
     }
 
@@ -122,7 +132,7 @@ class SshTerminalStreamPropertiesTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"attach-timeout=bad", "check-interval=bad"})
+    @ValueSource(strings = {"attach-timeout=bad", "check-interval=bad", "shutdown-timeout=bad"})
     void malformedDurationsFailBinding(String setting) {
         runner.withPropertyValues(PREFIX + setting).run(context -> assertThat(context).hasFailed());
         verifyNoInteractions(terminals);
@@ -137,6 +147,7 @@ class SshTerminalStreamPropertiesTest {
             SshTerminalStreamProperties properties = context.getBean(SshTerminalStreamProperties.class);
             assertEquals(Duration.ofSeconds(10), properties.attachTimeout());
             assertEquals(Duration.ofSeconds(1), properties.checkInterval());
+            assertEquals(Duration.ofSeconds(5), properties.shutdownTimeout());
         });
     }
 
@@ -144,7 +155,7 @@ class SshTerminalStreamPropertiesTest {
     void inactiveDesktopProfileDoesNotCreateOrValidateStreamProperties() {
         new ApplicationContextRunner()
             .withUserConfiguration(SshTerminalStreamConfiguration.class)
-            .withPropertyValues(PREFIX + "attach-timeout=0s")
+            .withPropertyValues(PREFIX + "attach-timeout=0s", PREFIX + "shutdown-timeout=0s")
             .run(context -> assertThat(context).hasNotFailed()
                 .doesNotHaveBean(SshTerminalStreamProperties.class)
                 .doesNotHaveBean(SshTerminalStreamRegistry.class)
@@ -153,13 +164,25 @@ class SshTerminalStreamPropertiesTest {
 
     @Test
     void nullValuesAreReportedOnlyByTheirFieldConstraints() {
-        SshTerminalStreamProperties properties = new SshTerminalStreamProperties(null, null);
+        SshTerminalStreamProperties properties = new SshTerminalStreamProperties(null, null, null);
         assertTrue(properties.isCheckIntervalWithinAttachTimeout());
         try (ValidatorFactory factory = Validation.buildDefaultValidatorFactory()) {
             assertThat(factory.getValidator().validate(properties))
-                .hasSize(2)
+                .hasSize(3)
                 .allMatch(violation -> violation.getConstraintDescriptor().getAnnotation()
                     instanceof jakarta.validation.constraints.NotNull);
         }
+    }
+
+    @Test
+    void shutdownOverrideDoesNotChangeAttachOrCheckDefaults() {
+        runner.withPropertyValues(PREFIX + "shutdown-timeout=250ms").run(context -> {
+            assertThat(context).hasNotFailed();
+            SshTerminalStreamProperties properties = context.getBean(SshTerminalStreamProperties.class);
+            assertEquals(Duration.ofMillis(250), properties.shutdownTimeout());
+            assertEquals(Duration.ofSeconds(10), properties.attachTimeout());
+            assertEquals(Duration.ofSeconds(1), properties.checkInterval());
+        });
+        verifyNoInteractions(terminals);
     }
 }
