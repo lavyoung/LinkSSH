@@ -15,6 +15,7 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -144,9 +145,9 @@ class HttpProblemsTest {
                 assertEquals(definition.code(), problems.response(definition).getBody().getProperties().get("code"));
             }
         }
-        for (String locale : List.of("zh_CN", "en_US")) {
+        for (String suffix : List.of("", "_zh_CN", "_en_US")) {
             Properties resource = new Properties();
-            try (var input = getClass().getResourceAsStream("/i18n/problems_" + locale + ".properties")) {
+            try (InputStream input = getClass().getResourceAsStream("/i18n/problems" + suffix + ".properties")) {
                 assertNotNull(input);
                 resource.load(new InputStreamReader(input, StandardCharsets.UTF_8));
             }

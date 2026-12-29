@@ -1,14 +1,16 @@
 package com.lavyoung.ai.linkssh.interfaces.internal.rest.ssh;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.jayway.jsonpath.JsonPath;
 import com.lavyoung.ai.linkssh.execution.SshSessionId;
 import com.lavyoung.ai.linkssh.execution.SshTerminalId;
 import com.lavyoung.ai.linkssh.execution.SshTerminalManagement;
 import com.lavyoung.ai.linkssh.execution.SshTerminalSize;
 import com.lavyoung.ai.linkssh.interfaces.HttpProblems;
-import com.lavyoung.ai.linkssh.interfaces.internal.rest.support.LocalApiAuthenticationAdvice;
-import com.lavyoung.ai.linkssh.interfaces.internal.rest.support.LocalCallerSessionWebConfiguration;
-import com.lavyoung.ai.linkssh.interfaces.internal.rest.support.ProblemHttpConfiguration;
-import com.lavyoung.ai.linkssh.interfaces.internal.rest.support.RequestProblemAdvice;
+import com.lavyoung.ai.linkssh.interfaces.internal.rest.support.*;
 import com.lavyoung.ai.linkssh.session.LinkSshLocalApiFilter;
 import com.lavyoung.ai.linkssh.session.LinkSshLocalApiSession;
 import com.lavyoung.ai.linkssh.session.LinkSshLocalApiSessionInput;
@@ -18,6 +20,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.http.converter.autoconfigure.HttpMessageConvertersAutoConfiguration;
 import org.springframework.boot.jackson.autoconfigure.JacksonAutoConfiguration;
@@ -26,18 +29,23 @@ import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
 import org.springframework.boot.webmvc.autoconfigure.WebMvcAutoConfiguration;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.util.function.ThrowingConsumer;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletionException;
 
+import static org.hamcrest.Matchers.hasItem;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
@@ -67,7 +75,7 @@ class SshTerminalHttpTest {
         .withConfiguration(AutoConfigurations.of(JacksonAutoConfiguration.class,
             HttpMessageConvertersAutoConfiguration.class, WebMvcAutoConfiguration.class))
         .withUserConfiguration(SshTerminalController.class, SshWebConfiguration.class,
-            ProblemHttpConfiguration.class, RequestProblemAdvice.class,
+            ProblemHttpConfiguration.class, RequestProblemAdvice.class, SshTerminalProblemAdvice.class,
             LocalCallerSessionWebConfiguration.class, LocalApiAuthenticationAdvice.class)
         .withBean(SshTerminalManagement.class, () -> mock(SshTerminalManagement.class));
 
@@ -223,6 +231,106 @@ class SshTerminalHttpTest {
     }
 
     @ParameterizedTest
+    @CsvSource({
+        "POST,zh-CN,终端操作失败,未能完成终端操作，请使用错误标识联系维护人员。",
+        "DELETE,zh-CN,终端操作失败,未能完成终端操作，请使用错误标识联系维护人员。",
+        "POST,en-US,Terminal operation failed,The terminal operation could not be completed. Contact support with the error identifier.",
+        "DELETE,en-US,Terminal operation failed,The terminal operation could not be completed. Contact support with the error identifier."
+    })
+    void shouldMapIoFailuresWithLocalizedResponseAndOneSanitizedDiagnostic(
+        String method, String language, String title, String detail) {
+        withDiagnostics(appender -> withMvc(fixture -> {
+            IOException cause = new IOException("SYNTHETIC_IO_SECRET");
+            IllegalStateException cleanup = new IllegalStateException("SYNTHETIC_CLEANUP_SECRET");
+            UncheckedIOException failure = new UncheckedIOException("SYNTHETIC_WRAPPER_SECRET", cause);
+            failure.addSuppressed(cleanup);
+            if (method.equals("POST")) {
+                when(fixture.terminals.open(any())).thenThrow(failure);
+            } else {
+                doThrow(failure).when(fixture.terminals).close(any(), any(), any());
+            }
+
+            MvcResult result = fixture.mvc.perform(authenticated(operation(method))
+                    .header("Accept-Language", language))
+                .andExpect(status().isInternalServerError())
+                .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(header().string("Content-Language", language))
+                .andExpect(header().stringValues("Vary", hasItem("Accept-Language")))
+                .andExpect(header().doesNotExist("Location"))
+                .andExpect(jsonPath("$.code").value("EXECUTION.TERMINAL_FAILED"))
+                .andExpect(jsonPath("$.cause").doesNotExist())
+                .andExpect(jsonPath("$.suppressed").doesNotExist())
+                .andExpect(jsonPath("$.stackTrace").doesNotExist())
+                .andExpect(jsonPath("$.terminalId").doesNotExist())
+                .andReturn();
+
+            String body = result.getResponse().getContentAsString();
+            String errorId = JsonPath.read(body, "$.errorId");
+            assertNotNull(UUID.fromString(errorId));
+            assertFalse(body.contains("SYNTHETIC_"));
+            assertEquals(1, appender.list.size());
+            ILoggingEvent event = appender.list.getFirst();
+            assertEquals(Level.ERROR, event.getLevel());
+            assertNull(event.getThrowableProxy());
+            String diagnostic = event.getFormattedMessage();
+            assertTrue(diagnostic.contains("operation=ssh.terminal.lifecycle; errorId=" + errorId));
+            assertTrue(diagnostic.contains(UncheckedIOException.class.getName()));
+            assertTrue(diagnostic.contains(IOException.class.getName()));
+            assertTrue(diagnostic.contains(IllegalStateException.class.getName()));
+            assertFalse(diagnostic.contains("SYNTHETIC_"));
+            assertSame(cause, failure.getCause());
+            assertSame(cleanup, failure.getSuppressed()[0]);
+            if (method.equals("POST")) {
+                verify(fixture.terminals).open(any());
+            } else {
+                verify(fixture.terminals).close(any(), any(), any());
+            }
+            verifyNoMoreInteractions(fixture.terminals);
+            assertEquals(title, JsonPath.read(body, "$.title"));
+            assertEquals(detail, JsonPath.read(body, "$.detail"));
+        }));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"POST", "DELETE"})
+    void shouldKeepOuterExceptionAndSuppressedFailuresWhenMatchingAnIoCause(String method) {
+        withDiagnostics(appender -> withMvc(fixture -> {
+            UncheckedIOException io = new UncheckedIOException(new IOException("SYNTHETIC_IO_SECRET"));
+            CompletionException outer = new CompletionException("SYNTHETIC_OUTER_SECRET", io);
+            IllegalArgumentException cleanup = new IllegalArgumentException("SYNTHETIC_OUTER_CLEANUP_SECRET");
+            outer.addSuppressed(cleanup);
+            if (method.equals("POST")) {
+                when(fixture.terminals.open(any())).thenThrow(outer);
+            } else {
+                doThrow(outer).when(fixture.terminals).close(any(), any(), any());
+            }
+
+            MvcResult result = fixture.mvc.perform(authenticated(operation(method)))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value("EXECUTION.TERMINAL_FAILED"))
+                .andReturn();
+            String body = result.getResponse().getContentAsString();
+            String errorId = JsonPath.read(body, "$.errorId");
+            assertNotNull(UUID.fromString(errorId));
+            assertEquals(1, appender.list.size());
+            ILoggingEvent event = appender.list.getFirst();
+            assertNull(event.getThrowableProxy());
+            String diagnostic = event.getFormattedMessage();
+            assertTrue(diagnostic.contains("errorId=" + errorId));
+            assertTrue(diagnostic.contains(CompletionException.class.getName()),
+                "Cause matching must preserve the original outer exception");
+            assertTrue(diagnostic.contains(IllegalArgumentException.class.getName()),
+                "The outer exception's suppressed cleanup failure must be diagnosed");
+            assertTrue(diagnostic.contains(UncheckedIOException.class.getName()));
+            assertFalse(diagnostic.contains("SYNTHETIC_"));
+            assertFalse(body.contains("SYNTHETIC_"));
+            assertSame(io, outer.getCause());
+            assertSame(cleanup, outer.getSuppressed()[0]);
+        }));
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"POST", "DELETE"})
     void shouldPreserveTechnicalFailuresAndSuppressedCauses(String method) {
         withMvc(fixture -> {
@@ -241,10 +349,13 @@ class SshTerminalHttpTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"POST", "DELETE"})
-    void shouldRestoreInterruptAndPreserveOriginalFailure(String method) {
-        withMvc(fixture -> {
+    @CsvSource({"POST,false", "DELETE,false", "POST,true", "DELETE,true"})
+    void shouldRestoreInterruptAndPreserveOriginalFailure(String method, boolean ioCause) {
+        withDiagnostics(appender -> withMvc(fixture -> {
             InterruptedException failure = new InterruptedException("Synthetic interruption");
+            if (ioCause) {
+                failure.initCause(new UncheckedIOException(new IOException("SYNTHETIC_IO_SECRET")));
+            }
             if (method.equals("POST")) {
                 when(fixture.terminals.open(any())).thenThrow(failure);
             } else {
@@ -255,10 +366,11 @@ class SshTerminalHttpTest {
                     () -> fixture.mvc.perform(authenticated(operation(method))));
                 assertSame(failure, propagated.getCause());
                 assertTrue(Thread.currentThread().isInterrupted());
+                assertTrue(appender.list.isEmpty(), "Interruption must not become an I/O error response");
             } finally {
                 Thread.interrupted();
             }
-        });
+        }));
     }
 
     @Test
@@ -293,6 +405,31 @@ class SshTerminalHttpTest {
     private static MockHttpServletRequestBuilder operation(String method) {
         return method.equals("POST") ? post(PATH).contentType(MediaType.APPLICATION_JSON).content(BODY)
             : delete(PATH + "/" + TERMINAL.value());
+    }
+
+    /**
+     * 在当前断言范围内捕获 HTTP 最终诊断，结束后恢复日志配置。
+     *
+     * @param scenario 对实际 MVC 请求及其诊断事件的断言
+     */
+    private static void withDiagnostics(ThrowingConsumer<ListAppender<ILoggingEvent>> scenario) {
+        Logger logger = (Logger) LoggerFactory.getLogger(
+            "com.lavyoung.ai.linkssh.interfaces.internal.rest.support.DiagnosticRecorder");
+        Level previousLevel = logger.getLevel();
+        boolean previousAdditivity = logger.isAdditive();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.ERROR);
+        logger.setAdditive(false);
+        try {
+            scenario.accept(appender);
+        } finally {
+            logger.detachAppender(appender);
+            logger.setLevel(previousLevel);
+            logger.setAdditive(previousAdditivity);
+            appender.stop();
+        }
     }
 
     private static MockHttpServletRequestBuilder authenticated(MockHttpServletRequestBuilder builder) {

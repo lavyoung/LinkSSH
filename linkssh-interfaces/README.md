@@ -65,8 +65,11 @@ cause。确认请求仅携带 `confirmationId`，不接收任意可信指纹或�
 - `CallerSession` 和 MVC 参数解析器复用已认证 Principal，业务正文不决定身份。Bootstrap 过滤器负责来源、CORS、认证和
   `no-store`；Controller 不复制这些规则。
 - 请求 Advice 只处理绑定、校验等协议错误，不捕获全部 RuntimeException 伪装为 400，不回显 rejectedValue、密码、原始请求或底层异常。
-- 探测异常在丢弃 cause 的协议边界由 `DiagnosticRecorder` 记录一次有界脱敏诊断，响应仅带安全文案、稳定 code 和
-  errorId；这不代表全项目日志设计均已落地。
+- 探测异常及终端入口已知 I/O 技术故障在转换前由 `DiagnosticRecorder` 记录一次有界脱敏诊断，响应仅带安全文案、稳定
+  code 和 errorId；这不代表全项目日志设计均已落地。
+- `SshTerminalProblemAdvice` 只适用于终端 Controller，通过 `UncheckedIOException` 匹配已知故障，返回 HTTP 500 和
+  `EXECUTION.TERMINAL_FAILED`。匹配 cause 时仍接收原始外层异常，保留外层 suppressed 的诊断信息；原始线程中断恢复标记并
+  继续传播。失败响应不表示终端已释放，不据此自动重试，也不捕获全部运行时异常。
 
 `internal.diagnostics.SanitizedTrace` 统一提供纯脱敏栈格式化，HTTP 记录器已复用。
 每异常最多保留 20 帧，包含根异常的关系最多 3 层，每异常最多展开 2 条 suppressed，

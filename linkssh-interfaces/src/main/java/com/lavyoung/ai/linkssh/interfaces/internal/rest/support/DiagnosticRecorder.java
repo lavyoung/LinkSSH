@@ -12,7 +12,7 @@ import java.util.UUID;
 /**
  * 在 HTTP 最终失败边界生成 errorId 并记录一次有界脱敏诊断。
  *
- * <p>当前处理主机公钥探测的公开技术异常。脱敏栈格式化复用
+ * <p>处理主机公钥探测及终端入口的已知技术异常。脱敏栈格式化复用
  * SanitizedTrace，记录时机及日志级别仍由本边界负责。</p>
  *
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
