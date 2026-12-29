@@ -6,6 +6,7 @@ import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStre
 
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.*;
 
 import static com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStreamState.*;
@@ -47,6 +48,10 @@ final class SshTerminalStream {
      * 首次有效关闭请求到达之前为空。
      */
     private CloseAttempt closeAttempt;
+    /**
+     * 当前候选或活动连接的原始绑定对象，只在注册表锁内访问。
+     */
+    private Attachment attachment;
     /**
      * 尚未解决的清理故障。
      *
@@ -185,6 +190,72 @@ final class SshTerminalStream {
     }
 
     /**
+     * 为唯一候选连接取得绑定资格，不重置原绑定期限。
+     *
+     * <p>认证、来源及协议检查由握手入口完成；本方法只检查流状态。
+     * 返回对象仅在服务端传递，不作为客户端认证凭证。</p>
+     *
+     * @param nowNanos 当前单调时钟读数
+     * @return 本次独占绑定，当前不可绑定时为空
+     */
+    Optional<Attachment> beginAttach(long nowNanos) {
+        if (state != WAITING_ATTACH || cleanupOnly || isAttachExpired(nowNanos)) {
+            return Optional.empty();
+        }
+        attachment = new Attachment(reservation, terminalId, UUID.randomUUID());
+        state = ATTACHING;
+        return Optional.of(attachment);
+    }
+
+    /**
+     * 握手成功并再次验证身份后，确认同一候选连接进入活动状态。
+     *
+     * @param candidate 服务端保存的原始绑定对象
+     * @param nowNanos  当前单调时钟读数
+     * @return 本次首次激活成功时返回 true，迟到、重复或到期时返回 false
+     * @throws NullPointerException 绑定对象为空
+     */
+    boolean completeAttach(Attachment candidate, long nowNanos) {
+        if (!isCurrentAttachment(candidate) || isAttachExpired(nowNanos)) {
+            return false;
+        }
+        state = ACTIVE;
+        return true;
+    }
+
+    /**
+     * 握手失败时仅撤销本候选绑定，原有截止时间不变。
+     *
+     * <p>已经到期的绑定保留原状态，交由超时关闭流程处理。
+     * 活动连接不能通过此方法回到等待绑定状态。</p>
+     *
+     * @param candidate 服务端保存的原始绑定对象
+     * @param nowNanos  当前单调时钟读数
+     * @return 本次撤销成功时返回 true，失效或已离开握手阶段时返回 false
+     * @throws NullPointerException 绑定对象为空
+     */
+    boolean abortAttach(Attachment candidate, long nowNanos) {
+        if (!isCurrentAttachment(candidate) || isAttachExpired(nowNanos)) {
+            return false;
+        }
+        attachment = null;
+        state = WAITING_ATTACH;
+        return true;
+    }
+
+    /**
+     * 在注册表锁内校验握手代次，等值复制品不能取得原对象的权限。
+     *
+     * @param candidate 待核验的原始绑定对象
+     * @return 仍由该原始对象独占握手阶段时返回 true
+     * @throws NullPointerException 绑定对象为空
+     */
+    private boolean isCurrentAttachment(Attachment candidate) {
+        Objects.requireNonNull(candidate, "Terminal attachment must not be null");
+        return state == ATTACHING && attachment == candidate;
+    }
+
+    /**
      * 在注册表锁内决定首次关闭、等待或受控重试。
      *
      * <p>首次有效请求取得执行权，关闭期间的其他请求共享本轮结果。
@@ -208,7 +279,7 @@ final class SshTerminalStream {
             case CLOSING -> {
                 return Optional.of(closeAttempt.waiter());
             }
-            case WAITING_ATTACH -> {
+            case WAITING_ATTACH, ATTACHING, ACTIVE -> {
                 if (reason == CloseReason.ATTACH_TIMEOUT && !isAttachExpired(nowNanos)) {
                     return Optional.empty();
                 }
@@ -329,6 +400,31 @@ final class SshTerminalStream {
          * 已取得终端打开结果，但无法完成发布。
          */
         OPEN_COMPENSATION
+    }
+
+    /**
+     * 一次候选数据连接的服务端绑定信息。
+     *
+     * <p>使用原始对象身份隔离回调代次；connectionId 用于标识连接，
+     * 不能单独用作认证或重新取得绑定资格。</p>
+     *
+     * @param reservation  原始打开预留及可信调用者
+     * @param terminalId   实际登记的终端
+     * @param connectionId 服务端生成的候选连接标识
+     * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
+     * @version 0.1.0
+     */
+    record Attachment(Reservation reservation, SshTerminalId terminalId, UUID connectionId) {
+        Attachment {
+            Objects.requireNonNull(reservation, "Stream reservation must not be null");
+            Objects.requireNonNull(terminalId, "Terminal id must not be null");
+            Objects.requireNonNull(connectionId, "Connection id must not be null");
+        }
+
+        @Override
+        public String toString() {
+            return "TerminalStreamAttachment[redacted]";
+        }
     }
 
     /**

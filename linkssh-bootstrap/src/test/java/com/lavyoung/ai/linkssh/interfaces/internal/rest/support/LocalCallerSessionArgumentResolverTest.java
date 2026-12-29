@@ -9,6 +9,7 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.web.context.request.ServletWebRequest;
 
 import java.lang.reflect.Method;
+import java.security.Principal;
 import java.util.Locale;
 import java.util.UUID;
 
@@ -39,6 +40,7 @@ class LocalCallerSessionArgumentResolverTest {
             request.setUserPrincipal(() -> identity);
             request.setParameter("callerSessionId", UUID.randomUUID().toString());
             request.addHeader("X-Caller-Session", UUID.randomUUID().toString());
+            assertEquals(expected, CallerSession.fromLocalPrincipal(request.getUserPrincipal()).orElseThrow().sessionId());
             assertEquals(expected, resolve(request).sessionId());
         }
     }
@@ -53,6 +55,7 @@ class LocalCallerSessionArgumentResolverTest {
     void malformedIdentityUsesTheExistingAuthenticationFailure(String identity) {
         MockHttpServletRequest request = new MockHttpServletRequest();
         request.setUserPrincipal(() -> identity);
+        assertTrue(CallerSession.fromLocalPrincipal(request.getUserPrincipal()).isEmpty());
         LocalCallerSessionArgumentResolver.SessionRequiredException failure = assertThrows(
             LocalCallerSessionArgumentResolver.SessionRequiredException.class, () -> resolve(request));
         assertEquals("An authenticated local API session is required.", failure.getMessage());
@@ -63,7 +66,42 @@ class LocalCallerSessionArgumentResolverTest {
     void absentPrincipalCannotBeReplacedByAnInputParameter() {
         MockHttpServletRequest request = new MockHttpServletRequest();
         request.setParameter("callerSessionId", UUID.randomUUID().toString());
+        assertTrue(CallerSession.fromLocalPrincipal(null).isEmpty());
         assertThrows(LocalCallerSessionArgumentResolver.SessionRequiredException.class, () -> resolve(request));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void principalReadFailureIsNotMisclassifiedAsAnInvalidIdentity(boolean throughMvc) {
+        IllegalStateException cause = new IllegalStateException("Synthetic Principal dependency cause");
+        IllegalArgumentException raw = new IllegalArgumentException("Synthetic Principal read failure", cause);
+        IllegalStateException cleanup = new IllegalStateException("Synthetic Principal cleanup failure");
+        raw.addSuppressed(cleanup);
+        Principal unavailable = () -> {
+            throw raw;
+        };
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setUserPrincipal(unavailable);
+        IllegalArgumentException observed = assertThrows(IllegalArgumentException.class, () -> {
+            if (throughMvc) {
+                resolve(request);
+            } else {
+                CallerSession.fromLocalPrincipal(unavailable);
+            }
+        });
+        assertSame(raw, observed);
+        assertSame(cause, observed.getCause());
+        assertArrayEquals(new Throwable[]{cleanup}, observed.getSuppressed());
+    }
+
+    @Test
+    void callerSessionRejectsMissingIdentityAndKeepsObjectTextRedacted() {
+        assertThrows(NullPointerException.class, () -> new CallerSession(null));
+        UUID identity = UUID.randomUUID();
+        CallerSession session = CallerSession.fromLocalPrincipal(() -> identity.toString()).orElseThrow();
+        assertEquals(identity, session.sessionId());
+        assertEquals("CallerSession[redacted]", session.toString());
+        assertFalse(session.toString().contains(identity.toString()));
     }
 
     private CallerSession resolve(MockHttpServletRequest request) throws Exception {

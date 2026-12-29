@@ -7,6 +7,7 @@ import com.lavyoung.ai.linkssh.execution.SshTerminalManagement.OpenCommand;
 import com.lavyoung.ai.linkssh.execution.SshTerminalManagement.Opened;
 import com.lavyoung.ai.linkssh.execution.SshTerminalSize;
 import com.lavyoung.ai.linkssh.interfaces.CallerSessionValidity;
+import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStream.Attachment;
 import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStreamRegistry.Reservation;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -106,11 +107,19 @@ class SshTerminalStreamConfigurationTest {
                 assertSame(opened, service.open(new OpenCommand(caller, parent, opened.size(), budget),
                     new SshTerminalStreamService.OpenPolicy(sessions, budget, budget)));
                 assertThat(registry.findOwned(caller, opened.terminalId())).isPresent();
+                Attachment first = service.beginAttach(caller, opened.terminalId(), sessions).orElseThrow();
+                assertTrue(service.abortAttach(first));
+                Attachment current = service.beginAttach(caller, opened.terminalId(), sessions).orElseThrow();
+                assertTrue(service.completeAttach(current, sessions));
+                assertFalse(service.completeAttach(first, sessions));
+                assertFalse(service.abortAttach(first));
                 service.close(caller, opened.terminalId(), budget);
                 assertEquals(0, registry.size());
                 assertThat(registry.findOwned(caller, opened.terminalId())).isEmpty();
                 verify(terminals).open(any(OpenCommand.class));
                 verify(terminals).close(eq(caller), eq(opened.terminalId()), any(Duration.class));
+                verify(sessions, times(6)).isActive(caller);
+                verifyNoMoreInteractions(sessions);
                 verifyNoMoreInteractions(terminals);
             });
     }

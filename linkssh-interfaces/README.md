@@ -64,6 +64,9 @@ cause。确认请求仅携带 `confirmationId`，不接收任意可信指纹或�
   code 由客户端统一兜底，客户端不能根据 message 判断业务行为。
 - `CallerSession` 和 MVC 参数解析器复用已认证 Principal，业务正文不决定身份。Bootstrap 过滤器负责来源、CORS、认证和
   `no-store`；Controller 不复制这些规则。
+- `CallerSession.fromLocalPrincipal` 统一适配本地 UUID Principal，缺失或格式非法时返回空，
+  MVC 参数解析器转换为现有认证拒绝。读取 Principal 的技术故障保留原始异常传播。
+  此适配不执行认证或有效性检查，也不假定远程认证使用相同 Principal 格式。
 - 请求 Advice 只处理绑定、校验等协议错误，不捕获全部 RuntimeException 伪装为 400，不回显 rejectedValue、密码、原始请求或底层异常。
 - 探测异常及终端入口已知 I/O 技术故障在转换前由 `DiagnosticRecorder` 记录一次有界脱敏诊断，响应仅带安全文案、稳定
   code 和 errorId；这不代表全项目日志设计均已落地。
@@ -101,13 +104,37 @@ CRUD 基类。
 流归属检查只决定能否访问该流。真实终端的访问权限、父连接占位、通道清理和终端额度由
 [Execution](../linkssh-execution/README.md) 管理。传输层仅通过 `SshTerminalManagement` 请求关闭终端。
 
-`SshTerminalStreamService` 协调流打开、发布和待绑定终端的关闭。包内打开入口复用
+流对象通过原始 `Attachment` 保存候选连接代次，注册表在同一把锁内完成绑定预留、
+确认和失败撤销。未知、无权、已到期、已有候选、活动中或停止接入时拒绝新绑定；
+握手失败仅允许原始对象在原期限内返回 `WAITING_ATTACH`，不重置期限。
+等值复制品、旧操作及旧候选回调不能激活或撤销当前连接，活动连接不允许重新绑定。
+握手中和活动中的流复用现有显式关闭与停机清理；绑定超时只适用于等待或握手阶段。
+请求关闭不归还流额度，清理失败保留登记。该状态能力已被握手拦截组件调用，
+实际网络路由、连接及传输任务仍未接入，不代表活动连接资源已经能被完整回收。
+
+`SshTerminalStreamService` 协调流打开、发布、绑定状态及显式关闭。包内打开入口复用
 `OpenCommand` / `OpenResult`，服务端 `OpenPolicy` 提供会话有效性检查、绑定预算和独立补偿预算。
 网络打开前预留流额度，收到 `Opened` 后复核身份与打开总预算，再进入 `WAITING_ATTACH`。
 打开未交付时的候选资源由 Execution 回收；交付后无法发布时，通过原预留取得补偿执行权，
 复用正常关闭流程。补偿失败保留终端引用、原始故障及流额度，隐藏终端仅允许内部停机流程重试。
 身份检查、用例调用和结果等待均在注册表锁外执行。绑定与握手共享从发布开始的有限预算，
 失败补偿可使用独立预算，整个操作的耗时包含必要补偿。
+
+流服务的绑定入口与确认入口接收服务端提供的 `CallerSessionValidity`，在注册表锁外
+复核原可信身份，再由注册表原子处理状态。打开和绑定共用同一处有效性规则，检查
+故障保留原始异常传播；失败握手撤销不要求身份仍然有效。确认失败或抛出异常时，
+握手调用方仍须关闭候选网络连接并完成所需流收尾，活动期间仍须重复检查身份。
+组件装配及回调状态验证不能代替实际 WebSocket 的活动期间失效回收。
+
+`SshTerminalHandshakeInterceptor` 在 `desktop-local` 下作为组件装配，使用过滤器
+提供的可信 Principal，复用 `CallerSession`、流服务和 `HttpProblems`。
+入口要求 GET、唯一 `linkssh.terminal.v1` 子协议及应用部署前缀内的终端路径，
+拒绝查询串和矩阵参数；未知、无权及已占用统一返回 404、
+`EXECUTION.TERMINAL_NOT_AVAILABLE`，文案随请求语言协商。
+原始 `Attachment` 同时保存在请求属性和候选会话属性中；升级发生异常或状态不是
+101 时撤销本次候选，终端及其流额度仍保留。成功交接后由 Handler 再次检查身份
+并确认绑定；该 Handler 尚未实现。拦截组件沿用既有认证、Origin 与 `no-store`
+过滤规则，不自行注册网络路由、不启用自动扫描。
 
 显式关闭按调用者和终端校验归属，包内关闭按原始预留和服务端原因校验登记。
 两种入口共用 `closeWithinBudget`，将登记查询耗时计入同一预算，只有取得执行权

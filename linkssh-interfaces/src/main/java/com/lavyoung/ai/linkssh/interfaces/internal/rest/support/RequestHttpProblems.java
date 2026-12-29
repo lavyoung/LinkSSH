@@ -9,7 +9,7 @@ import org.springframework.http.HttpStatus;
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
  * @since 0.1.0
  */
-enum RequestHttpProblems implements HttpProblemDefinition {
+public enum RequestHttpProblems implements HttpProblemDefinition {
     /**
      * 协议错误 REQUEST.INVALID。
      */

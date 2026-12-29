@@ -4,6 +4,7 @@ import com.lavyoung.ai.linkssh.execution.SshSessionId;
 import com.lavyoung.ai.linkssh.execution.SshTerminalId;
 import com.lavyoung.ai.linkssh.execution.SshTerminalManagement.Opened;
 import com.lavyoung.ai.linkssh.execution.SshTerminalSize;
+import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStream.Attachment;
 import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStream.CloseAttempt;
 import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStream.CloseReason;
 import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStream.CloseWaiter;
@@ -787,6 +788,198 @@ class SshTerminalStreamRegistryTest {
         assertSame(pending, registry.beginShutdown().getFirst());
         assertTrue(registry.release(pending));
         assertTrue(registry.awaitEmpty(0));
+    }
+
+    @Test
+    void bindingRejectsInvalidAndUnownedTargetsWithoutChangingCapacity() {
+        SshTerminalStreamRegistry registry = new SshTerminalStreamRegistry(1);
+        Reservation entry = reserve(registry);
+        Opened opened = openedFor(entry);
+        assertTrue(registry.beginAttach(caller, opened.terminalId()).isEmpty());
+        assertEquals(Publication.PUBLISHED, registry.publishOpened(entry, opened, ATTACH_NANOS));
+        assertThrows(NullPointerException.class, () -> registry.beginAttach(null, opened.terminalId()));
+        assertThrows(NullPointerException.class, () -> registry.beginAttach(caller, null));
+        assertThrows(NullPointerException.class, () -> registry.completeAttach(null));
+        assertThrows(NullPointerException.class, () -> registry.abortAttach(null));
+        assertTrue(registry.beginAttach(UUID.randomUUID(), opened.terminalId()).isEmpty());
+        assertTrue(registry.beginAttach(caller, SshTerminalId.newId()).isEmpty());
+        assertEquals(1, registry.size());
+        Attachment accepted = registry.beginAttach(UUID.fromString(caller.toString()), opened.terminalId()).orElseThrow();
+        assertSame(entry, accepted.reservation());
+        assertEquals(opened.terminalId(), accepted.terminalId());
+    }
+
+    @Test
+    void concurrentHandshakesAcquireExactlyOneCandidateAndKeepOneSlot() throws Exception {
+        SshTerminalStreamRegistry registry = new SshTerminalStreamRegistry(1);
+        Reservation entry = reserve(registry);
+        Opened opened = openedFor(entry);
+        registry.publishOpened(entry, opened, ATTACH_NANOS);
+        CountDownLatch ready = new CountDownLatch(12);
+        CountDownLatch start = new CountDownLatch(1);
+        try (ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<Optional<Attachment>>> results = new ArrayList<>();
+            try {
+                for (int index = 0; index < 12; index++) {
+                    results.add(workers.submit(() -> {
+                        ready.countDown();
+                        start.await();
+                        return registry.beginAttach(caller, opened.terminalId());
+                    }));
+                }
+                assertTrue(ready.await(3, TimeUnit.SECONDS));
+            } finally {
+                start.countDown();
+            }
+            List<Attachment> accepted = new ArrayList<>();
+            for (Future<Optional<Attachment>> result : results) {
+                result.get(3, TimeUnit.SECONDS).ifPresent(accepted::add);
+            }
+            assertEquals(1, accepted.size());
+            assertEquals(1, registry.size());
+            assertSame(entry, accepted.getFirst().reservation());
+            assertTrue(registry.completeAttach(accepted.getFirst()));
+            assertFalse(registry.completeAttach(accepted.getFirst()));
+            assertTrue(registry.beginAttach(caller, opened.terminalId()).isEmpty());
+        }
+    }
+
+    @Test
+    void failedHandshakeCanRetryButOldOrCopiedCallbacksCannotClaimTheNewCandidate() {
+        SshTerminalStreamRegistry registry = new SshTerminalStreamRegistry(1);
+        Reservation entry = reserve(registry);
+        Opened opened = openedFor(entry);
+        registry.publishOpened(entry, opened, ATTACH_NANOS);
+        Attachment first = registry.beginAttach(caller, opened.terminalId()).orElseThrow();
+        Attachment copy = new Attachment(first.reservation(), first.terminalId(), first.connectionId());
+        assertFalse(registry.completeAttach(copy));
+        assertFalse(registry.abortAttach(copy));
+        assertTrue(registry.abortAttach(first));
+        Attachment next = registry.beginAttach(caller, opened.terminalId()).orElseThrow();
+        assertNotEquals(first.connectionId(), next.connectionId());
+        assertFalse(registry.completeAttach(first));
+        assertFalse(registry.abortAttach(first));
+        assertTrue(registry.completeAttach(next));
+        assertFalse(registry.abortAttach(next));
+        assertEquals(1, registry.size());
+    }
+
+    @Test
+    void shutdownRejectsBindingCallbacksAndCanCloseAnAttachingStream() {
+        SshTerminalStreamRegistry registry = new SshTerminalStreamRegistry(1);
+        Reservation entry = reserve(registry);
+        Opened opened = openedFor(entry);
+        registry.publishOpened(entry, opened, ATTACH_NANOS);
+        Attachment candidate = registry.beginAttach(caller, opened.terminalId()).orElseThrow();
+        registry.beginShutdown();
+        assertTrue(registry.beginAttach(caller, opened.terminalId()).isEmpty());
+        assertFalse(registry.completeAttach(candidate));
+        assertFalse(registry.abortAttach(candidate));
+        assertThrows(NullPointerException.class, () -> registry.beginAttach(null, opened.terminalId()));
+        assertThrows(NullPointerException.class, () -> registry.completeAttach(null));
+        assertThrows(NullPointerException.class, () -> registry.abortAttach(null));
+        assertEquals(1, registry.size());
+        CloseHandle close = registry.beginClose(entry, CloseReason.SHUTDOWN).orElseThrow();
+        assertInstanceOf(CloseAttempt.class, close.decision());
+        assertTrue(registry.completeClose(close));
+        assertEquals(0, registry.size());
+    }
+
+    @Test
+    void oldAttachmentCannotChangeANewOperationReusingTheSameTerminalId() {
+        SshTerminalStreamRegistry registry = new SshTerminalStreamRegistry(1);
+        Reservation entry = reserve(registry);
+        Opened opened = openedFor(entry);
+        registry.publishOpened(entry, opened, ATTACH_NANOS);
+        Attachment old = registry.beginAttach(caller, opened.terminalId()).orElseThrow();
+        assertTrue(registry.completeClose(registry.beginClose(caller, opened.terminalId()).orElseThrow()));
+        Reservation replacement = reserve(registry);
+        Opened reused = new Opened(opened.terminalId(), replacement.sessionId(), opened.size());
+        assertEquals(Publication.PUBLISHED, registry.publishOpened(replacement, reused, ATTACH_NANOS));
+        Attachment current = registry.beginAttach(caller, reused.terminalId()).orElseThrow();
+        assertFalse(registry.completeAttach(old));
+        assertFalse(registry.abortAttach(old));
+        assertTrue(registry.completeAttach(current));
+        assertEquals(1, registry.size());
+    }
+
+    @Test
+    void activationCompetingWithExplicitCloseCannotReviveTheStream() throws Exception {
+        SshTerminalStreamRegistry registry = new SshTerminalStreamRegistry(1);
+        Reservation entry = reserve(registry);
+        Opened opened = openedFor(entry);
+        registry.publishOpened(entry, opened, ATTACH_NANOS);
+        Attachment candidate = registry.beginAttach(caller, opened.terminalId()).orElseThrow();
+        CountDownLatch start = new CountDownLatch(1);
+        try (ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<Boolean> activation = workers.submit(() -> {
+                start.await();
+                return registry.completeAttach(candidate);
+            });
+            Future<CloseHandle> closing = workers.submit(() -> {
+                start.await();
+                return registry.beginClose(caller, opened.terminalId()).orElseThrow();
+            });
+            start.countDown();
+            activation.get(3, TimeUnit.SECONDS);
+            CloseHandle close = closing.get(3, TimeUnit.SECONDS);
+            assertInstanceOf(CloseAttempt.class, close.decision());
+            assertFalse(registry.completeAttach(candidate));
+            assertFalse(registry.abortAttach(candidate));
+            assertEquals(1, registry.size());
+            assertTrue(registry.completeClose(close));
+            assertFalse(registry.completeAttach(candidate));
+            assertEquals(0, registry.size());
+        }
+    }
+
+    @Test
+    void cleanupFailureKeepsTheSlotAndCannotRestoreAnOldBinding() {
+        SshTerminalStreamRegistry registry = new SshTerminalStreamRegistry(1);
+        Reservation entry = reserve(registry);
+        Opened opened = openedFor(entry);
+        registry.publishOpened(entry, opened, ATTACH_NANOS);
+        Attachment candidate = registry.beginAttach(caller, opened.terminalId()).orElseThrow();
+        CloseHandle close = registry.beginClose(caller, opened.terminalId()).orElseThrow();
+        assertTrue(registry.failClose(close, new IllegalStateException("Synthetic cleanup failure")));
+        assertEquals(1, registry.size());
+        assertSame(Rejection.CAPACITY_EXCEEDED, registry.reserve(caller, SshSessionId.newId()));
+        assertTrue(registry.beginAttach(caller, opened.terminalId()).isEmpty());
+        assertFalse(registry.completeAttach(candidate));
+        assertFalse(registry.abortAttach(candidate));
+        CloseHandle retry = registry.beginClose(caller, opened.terminalId()).orElseThrow();
+        assertTrue(registry.completeClose(retry));
+        assertEquals(0, registry.size());
+    }
+
+    @Test
+    void hiddenCompensationCannotBeBoundEvenByItsOriginalCaller() {
+        SshTerminalStreamRegistry registry = new SshTerminalStreamRegistry(1);
+        Reservation entry = reserve(registry);
+        Opened opened = openedFor(entry);
+        registry.beginOpenCompensation(entry, opened).orElseThrow();
+        assertTrue(registry.beginAttach(caller, opened.terminalId()).isEmpty());
+        assertTrue(registry.findOwned(caller, opened.terminalId()).isEmpty());
+        assertEquals(1, registry.size());
+    }
+
+    @Test
+    void independentTerminalsKeepTheirOwnBindingGenerations() {
+        SshTerminalStreamRegistry registry = new SshTerminalStreamRegistry(2);
+        Reservation first = reserve(registry);
+        Reservation second = reserve(registry);
+        Opened firstOpened = openedFor(first);
+        Opened secondOpened = openedFor(second);
+        registry.publishOpened(first, firstOpened, ATTACH_NANOS);
+        registry.publishOpened(second, secondOpened, ATTACH_NANOS);
+        Attachment firstCandidate = registry.beginAttach(caller, firstOpened.terminalId()).orElseThrow();
+        Attachment secondCandidate = registry.beginAttach(caller, secondOpened.terminalId()).orElseThrow();
+        assertTrue(registry.abortAttach(firstCandidate));
+        assertTrue(registry.completeAttach(secondCandidate));
+        assertFalse(registry.completeAttach(firstCandidate));
+        Attachment retried = registry.beginAttach(caller, firstOpened.terminalId()).orElseThrow();
+        assertTrue(registry.completeAttach(retried));
+        assertEquals(2, registry.size());
     }
 
     private Reservation reserve(SshTerminalStreamRegistry registry) {

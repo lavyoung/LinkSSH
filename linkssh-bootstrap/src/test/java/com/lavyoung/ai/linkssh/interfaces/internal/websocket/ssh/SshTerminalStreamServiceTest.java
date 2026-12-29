@@ -5,6 +5,8 @@ import com.lavyoung.ai.linkssh.execution.SshTerminalId;
 import com.lavyoung.ai.linkssh.execution.SshTerminalManagement;
 import com.lavyoung.ai.linkssh.execution.SshTerminalManagement.Opened;
 import com.lavyoung.ai.linkssh.execution.SshTerminalSize;
+import com.lavyoung.ai.linkssh.interfaces.CallerSessionValidity;
+import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStream.Attachment;
 import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStream.CloseAttempt;
 import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStreamRegistry.CloseHandle;
 import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStreamRegistry.Publication;
@@ -17,13 +19,14 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 /**
- * 验证待绑定终端的显式关闭。保留真实注册表和流状态，仅替换 Execution 公开用例。
+ * 验证绑定身份复核及终端显式关闭，保留真实注册表和流状态，仅替换 Execution 公开用例。
  *
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
  * @version 0.1.0
@@ -199,6 +202,146 @@ class SshTerminalStreamServiceTest {
         service.close(caller, terminal, BUDGET);
         verify(terminals).close(eq(caller), eq(terminal), any(Duration.class));
         assertEquals(0, registry.size());
+    }
+
+    @Test
+    void invalidBindingArgumentsDoNotCheckIdentityOrClaimACandidate() {
+        publish();
+        CallerSessionValidity sessions = mock(CallerSessionValidity.class);
+        assertThrows(NullPointerException.class, () -> service.beginAttach(null, terminal, sessions));
+        assertThrows(NullPointerException.class, () -> service.beginAttach(caller, null, sessions));
+        assertThrows(NullPointerException.class, () -> service.beginAttach(caller, terminal, null));
+        assertThrows(NullPointerException.class, () -> service.completeAttach(null, sessions));
+        assertThrows(NullPointerException.class, () -> service.abortAttach(null));
+        Attachment candidate = registry.beginAttach(caller, terminal).orElseThrow();
+        assertThrows(NullPointerException.class, () -> service.completeAttach(candidate, null));
+        assertTrue(service.abortAttach(candidate));
+        assertEquals(1, registry.size());
+        verifyNoInteractions(sessions, terminals);
+    }
+
+    @Test
+    void identityIsRecheckedOutsideTheRegistryLockBeforeBindingAndActivation() {
+        Reservation original = publish();
+        AtomicInteger checks = new AtomicInteger();
+        CallerSessionValidity sessions = identity -> {
+            assertFalse(Thread.holdsLock(registry));
+            assertEquals(caller, identity);
+            checks.incrementAndGet();
+            return true;
+        };
+        Attachment candidate = service.beginAttach(caller, terminal, sessions).orElseThrow();
+        assertSame(original, candidate.reservation());
+        assertEquals(1, checks.get());
+        assertTrue(service.completeAttach(candidate, sessions));
+        assertEquals(2, checks.get());
+        assertEquals(1, registry.size());
+        verifyNoInteractions(terminals);
+    }
+
+    @Test
+    void inactiveCallerCannotReserveBindingAndTheOwnedFlowRemainsCounted() {
+        publish();
+        assertThrows(SecurityException.class, () -> service.beginAttach(caller, terminal, ignored -> false));
+        assertEquals(1, registry.size());
+        Attachment candidate = service.beginAttach(caller, terminal, ignored -> true).orElseThrow();
+        assertTrue(service.abortAttach(candidate));
+        verifyNoInteractions(terminals);
+    }
+
+    @Test
+    void expirationDuringHandshakePreventsActivationButDoesNotPreventAbort() {
+        publish();
+        AtomicInteger checks = new AtomicInteger();
+        CallerSessionValidity sessions = ignored -> checks.incrementAndGet() == 1;
+        Attachment candidate = service.beginAttach(caller, terminal, sessions).orElseThrow();
+        assertThrows(SecurityException.class, () -> service.completeAttach(candidate, sessions));
+        assertTrue(service.abortAttach(candidate));
+        assertEquals(2, checks.get(), "Abort must not require a still-active identity");
+        assertEquals(1, registry.size());
+        Attachment retried = service.beginAttach(caller, terminal, ignored -> true).orElseThrow();
+        assertNotSame(candidate, retried);
+        verifyNoInteractions(terminals);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void identityDependencyFailurePreservesItsOriginalChainAndDoesNotActivate(boolean confirming) {
+        publish();
+        Attachment candidate = confirming
+            ? service.beginAttach(caller, terminal, ignored -> true).orElseThrow() : null;
+        IllegalArgumentException cause = new IllegalArgumentException("Synthetic identity cause");
+        IllegalStateException raw = new IllegalStateException("Synthetic identity failure", cause);
+        IllegalStateException cleanup = new IllegalStateException("Synthetic identity cleanup failure");
+        raw.addSuppressed(cleanup);
+        CallerSessionValidity unavailable = ignored -> {
+            assertFalse(Thread.holdsLock(registry));
+            throw raw;
+        };
+        IllegalStateException observed = assertThrows(IllegalStateException.class, () -> {
+            if (confirming) {
+                service.completeAttach(candidate, unavailable);
+            } else {
+                service.beginAttach(caller, terminal, unavailable);
+            }
+        });
+        assertSame(raw, observed);
+        assertSame(cause, observed.getCause());
+        assertArrayEquals(new Throwable[]{cleanup}, observed.getSuppressed());
+        if (confirming) {
+            assertTrue(service.abortAttach(candidate), "Failure must not have activated the candidate");
+        }
+        assertTrue(service.beginAttach(caller, terminal, ignored -> true).isPresent());
+        verifyNoInteractions(terminals);
+    }
+
+    @Test
+    void activeIdentityCannotBypassOwnershipOrAStaleBindingGeneration() {
+        publish();
+        assertTrue(service.beginAttach(UUID.randomUUID(), terminal, ignored -> true).isEmpty());
+        assertTrue(service.beginAttach(caller, SshTerminalId.newId(), ignored -> true).isEmpty());
+        Attachment first = service.beginAttach(caller, terminal, ignored -> true).orElseThrow();
+        assertTrue(service.abortAttach(first));
+        Attachment current = service.beginAttach(caller, terminal, ignored -> true).orElseThrow();
+        assertFalse(service.completeAttach(first, ignored -> true));
+        assertFalse(service.abortAttach(first));
+        assertTrue(service.completeAttach(current, ignored -> true));
+        assertFalse(service.completeAttach(current, ignored -> true));
+        assertFalse(service.abortAttach(current));
+        assertEquals(1, registry.size());
+        verifyNoInteractions(terminals);
+    }
+
+    @Test
+    void shutdownDuringAnOutsideLockIdentityCheckPreventsActivation() throws Exception {
+        publish();
+        Attachment candidate = service.beginAttach(caller, terminal, ignored -> true).orElseThrow();
+        CountDownLatch checking = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CallerSessionValidity delayed = ignored -> {
+            assertFalse(Thread.holdsLock(registry));
+            checking.countDown();
+            try {
+                assertTrue(release.await(3, TimeUnit.SECONDS));
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Synthetic identity check interrupted", interrupted);
+            }
+            return true;
+        };
+        try (ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<Boolean> completion = workers.submit(() -> service.completeAttach(candidate, delayed));
+            try {
+                assertTrue(checking.await(3, TimeUnit.SECONDS));
+                registry.beginShutdown();
+            } finally {
+                release.countDown();
+            }
+            assertFalse(completion.get(3, TimeUnit.SECONDS));
+        }
+        assertFalse(service.abortAttach(candidate));
+        assertEquals(1, registry.size());
+        verifyNoInteractions(terminals);
     }
 
     private Reservation publish() {

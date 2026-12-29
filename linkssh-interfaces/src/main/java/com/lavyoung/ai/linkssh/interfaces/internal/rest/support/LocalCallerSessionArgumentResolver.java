@@ -1,6 +1,5 @@
 package com.lavyoung.ai.linkssh.interfaces.internal.rest.support;
 
-import com.lavyoung.ai.linkssh.interfaces.internal.protocol.UuidText;
 import org.jspecify.annotations.Nullable;
 import org.springframework.core.MethodParameter;
 import org.springframework.web.bind.support.WebDataBinderFactory;
@@ -9,14 +8,12 @@ import org.springframework.web.method.support.HandlerMethodArgumentResolver;
 import org.springframework.web.method.support.ModelAndViewContainer;
 
 import java.io.Serial;
-import java.security.Principal;
-import java.util.UUID;
 
 /**
  * 将本地认证入口提供的 Principal 转换为当前调用者会话。
  *
- * <p>只适配本地 UUID 身份约定，不验证令牌，也不读取客户端身份字段。
- * 实例无请求状态，可由多个请求共享。</p>
+ * <p>复用 CallerSession 的本地身份适配，只负责 MVC 参数匹配与拒绝转换，
+ * 不验证令牌，也不读取客户端身份字段。实例无请求状态。</p>
  *
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
  * @version 0.1.0
@@ -44,27 +41,17 @@ public class LocalCallerSessionArgumentResolver implements HandlerMethodArgument
      * @param binderFactory 数据绑定工厂，本解析器不进行请求字段绑定
      * @return 当前请求的已认证会话上下文
      * @throws SessionRequiredException 身份缺失或不是完整 UUID
+     * @throws RuntimeException         读取 Principal 发生技术故障时保留原始异常
      */
     @Override
-    public @Nullable Object resolveArgument(MethodParameter parameter, @Nullable ModelAndViewContainer container, NativeWebRequest request, @Nullable WebDataBinderFactory binderFactory) {
-        Principal principal = request.getUserPrincipal();
-        if (principal == null) {
-            throw new SessionRequiredException();
-        }
+    public CallerSession resolveArgument(
+        MethodParameter parameter,
+        @Nullable ModelAndViewContainer container,
+        NativeWebRequest request,
+        @Nullable WebDataBinderFactory binderFactory) {
 
-        String name = principal.getName();
-        if (name == null) {
-            throw new SessionRequiredException();
-        }
-
-        UUID sessionId;
-        try {
-            sessionId = UuidText.parseCanonical(name);
-        } catch (IllegalArgumentException failure) {
-            throw new SessionRequiredException();
-        }
-
-        return new CallerSession(sessionId);
+        return CallerSession.fromLocalPrincipal(request.getUserPrincipal())
+            .orElseThrow(SessionRequiredException::new);
     }
 
     /**

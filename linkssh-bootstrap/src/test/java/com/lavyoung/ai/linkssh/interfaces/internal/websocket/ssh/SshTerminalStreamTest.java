@@ -4,6 +4,7 @@ import com.lavyoung.ai.linkssh.execution.SshSessionId;
 import com.lavyoung.ai.linkssh.execution.SshTerminalId;
 import com.lavyoung.ai.linkssh.execution.SshTerminalManagement.Opened;
 import com.lavyoung.ai.linkssh.execution.SshTerminalSize;
+import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStream.Attachment;
 import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStream.CloseAttempt;
 import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStream.CloseReason;
 import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStream.CloseWaiter;
@@ -419,6 +420,100 @@ class SshTerminalStreamTest {
         assertSame(firstFailure, assertThrows(ExecutionException.class, () -> firstWaiter.await(0)).getCause());
         assertSame(secondFailure, assertThrows(ExecutionException.class, () -> secondWaiter.await(0)).getCause());
         assertTrue(stream.cleanupFailure().isEmpty());
+    }
+
+    @Test
+    void attachmentArgumentsAndUnpublishedStreamsCannotAcquireBinding() {
+        assertTrue(stream.beginAttach(100).isEmpty());
+        assertThrows(NullPointerException.class, () -> stream.completeAttach(null, 100));
+        assertThrows(NullPointerException.class, () -> stream.abortAttach(null, 100));
+        assertThrows(NullPointerException.class,
+            () -> new Attachment(null, opened.terminalId(), UUID.randomUUID()));
+        assertThrows(NullPointerException.class,
+            () -> new Attachment(reservation, null, UUID.randomUUID()));
+        assertThrows(NullPointerException.class,
+            () -> new Attachment(reservation, opened.terminalId(), null));
+        stream.beginOpenCompensation(opened);
+        assertTrue(stream.beginAttach(100).isEmpty());
+        assertEquals(CLOSING, stream.state());
+    }
+
+    @Test
+    void originalCandidateActivatesOnceAndCannotReopenAnActiveStream() {
+        stream.markOpened(opened, 100, 10);
+        Attachment candidate = stream.beginAttach(101).orElseThrow();
+        assertSame(reservation, candidate.reservation());
+        assertEquals(opened.terminalId(), candidate.terminalId());
+        assertNotNull(candidate.connectionId());
+        assertEquals("TerminalStreamAttachment[redacted]", candidate.toString());
+        assertEquals(ATTACHING, stream.state());
+        assertTrue(stream.beginAttach(102).isEmpty());
+        assertTrue(stream.beginClose(CloseReason.ATTACH_TIMEOUT, 109).isEmpty());
+        assertTrue(stream.completeAttach(candidate, 109));
+        assertEquals(ACTIVE, stream.state());
+        assertFalse(stream.completeAttach(candidate, 109));
+        assertFalse(stream.abortAttach(candidate, 109));
+        assertTrue(stream.beginAttach(109).isEmpty());
+        assertFalse(stream.isAttachExpired(1000));
+        assertTrue(stream.beginClose(CloseReason.ATTACH_TIMEOUT, 1000).isEmpty());
+        assertEquals(ACTIVE, stream.state());
+    }
+
+    @Test
+    void abortedAndEqualCopiedCandidatesCannotChangeTheCurrentGeneration() {
+        stream.markOpened(opened, 100, 10);
+        Attachment first = stream.beginAttach(101).orElseThrow();
+        Attachment copy = new Attachment(first.reservation(), first.terminalId(), first.connectionId());
+        assertEquals(first, copy);
+        assertFalse(stream.completeAttach(copy, 102));
+        assertFalse(stream.abortAttach(copy, 102));
+        assertTrue(stream.abortAttach(first, 103));
+        assertEquals(WAITING_ATTACH, stream.state());
+        Attachment next = stream.beginAttach(104).orElseThrow();
+        assertNotSame(first, next);
+        assertNotEquals(first.connectionId(), next.connectionId());
+        assertFalse(stream.completeAttach(first, 105));
+        assertFalse(stream.abortAttach(first, 105));
+        assertTrue(stream.completeAttach(next, 106));
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {100, -100, Long.MAX_VALUE - 5})
+    void retryCannotExtendTheSharedDeadlineIncludingMonotonicClockWrap(long started) {
+        stream.markOpened(opened, started, 10);
+        Attachment first = stream.beginAttach(started + 1).orElseThrow();
+        assertTrue(stream.abortAttach(first, started + 2));
+        Attachment second = stream.beginAttach(started + 3).orElseThrow();
+        assertFalse(stream.completeAttach(second, started + 10));
+        assertFalse(stream.abortAttach(second, started + 10));
+        assertTrue(stream.isAttachExpired(started + 10));
+        assertEquals(ATTACHING, stream.state());
+        CloseAttempt close = startClose(CloseReason.ATTACH_TIMEOUT, started + 10);
+        assertEquals(CLOSING, stream.state());
+        assertFalse(stream.completeAttach(second, started + 11));
+        assertTrue(stream.markClosed(close));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void closingInvalidatesCandidatesAndFailureNeverRestoresBinding(boolean active) {
+        stream.markOpened(opened, 100, 10);
+        Attachment candidate = stream.beginAttach(101).orElseThrow();
+        if (active) {
+            assertTrue(stream.completeAttach(candidate, 102));
+        }
+        CloseAttempt close = startClose(CloseReason.EXPLICIT, 103);
+        assertFalse(stream.completeAttach(candidate, 104));
+        assertFalse(stream.abortAttach(candidate, 104));
+        IllegalStateException failure = new IllegalStateException("Synthetic cleanup failure");
+        assertTrue(stream.markCleanupFailed(close, failure));
+        assertTrue(close.fail(failure));
+        assertTrue(stream.beginAttach(105).isEmpty());
+        assertFalse(stream.completeAttach(candidate, 105));
+        assertFalse(stream.abortAttach(candidate, 105));
+        CloseAttempt retry = startClose(CloseReason.SHUTDOWN, 106);
+        assertTrue(stream.markClosed(retry));
+        assertTrue(stream.beginAttach(107).isEmpty());
     }
 
     private CloseAttempt startClose(CloseReason reason, long nowNanos) {

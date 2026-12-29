@@ -68,9 +68,78 @@ public final class SshTerminalStreamService {
          * @throws SecurityException 会话已经失效
          */
         void requireActive(UUID callerSessionId) {
-            if (!sessions.isActive(callerSessionId)) {
-                throw new SecurityException("Caller session is inactive");
-            }
+            SshTerminalStreamService.requireActive(sessions, callerSessionId);
+        }
+    }
+
+    /**
+     * 在可信身份仍有效时，取得唯一候选绑定。
+     *
+     * <p>身份检查位于注册表锁外；归属、期限与独占资格由注册表原子校验。
+     * 返回绑定不代表握手已经成功。</p>
+     *
+     * @param callerSessionId 可信认证入口提供的会话身份
+     * @param terminalId      待绑定的终端
+     * @param sessions        服务端提供的身份有效性检查器
+     * @return 原始候选绑定，不具备绑定资格时为空
+     * @throws NullPointerException 任一参数为空
+     * @throws SecurityException    身份已经失效
+     * @throws RuntimeException     身份检查或登记发生技术故障，保留原始异常
+     */
+    Optional<SshTerminalStream.Attachment> beginAttach(UUID callerSessionId, SshTerminalId terminalId,
+                                                       CallerSessionValidity sessions) {
+        Objects.requireNonNull(terminalId, "Terminal id must not be null");
+        requireActive(sessions, callerSessionId);
+        return registry.beginAttach(callerSessionId, terminalId);
+    }
+
+    /**
+     * 在握手成功后复核原绑定的可信身份，再确认进入活动状态。
+     *
+     * <p>检查与登记之间不承诺原子撤销身份，活动期间仍须按操作及周期复核。
+     * 返回 false 或抛出异常时，调用方负责关闭候选网络连接并完成所需流收尾。</p>
+     *
+     * @param attachment 握手入口持有的原始绑定对象
+     * @param sessions   服务端提供的身份有效性检查器
+     * @return 本次首次激活成功时返回 true，迟到、重复、到期或停止时返回 false
+     * @throws NullPointerException 任一参数为空
+     * @throws SecurityException    身份已经失效，不激活候选
+     * @throws RuntimeException     身份检查或登记发生技术故障，保留原始异常
+     */
+    boolean completeAttach(SshTerminalStream.Attachment attachment, CallerSessionValidity sessions) {
+        Objects.requireNonNull(attachment, "Terminal attachment must not be null");
+        requireActive(sessions, attachment.reservation().callerSessionId());
+        return registry.completeAttach(attachment);
+    }
+
+    /**
+     * 撤销失败握手持有的绑定资格，不因身份失效而阻止撤销。
+     *
+     * <p>此方法不关闭 SSH 终端或候选网络连接；需要关闭流时复用现有 close。
+     * 已到期、已活动或已关闭的绑定不会回到等待状态。</p>
+     *
+     * @param attachment 握手入口持有的原始绑定对象
+     * @return 本候选在原期限内成功撤销时返回 true
+     * @throws NullPointerException 绑定对象为空
+     */
+    boolean abortAttach(SshTerminalStream.Attachment attachment) {
+        return registry.abortAttach(attachment);
+    }
+
+    /**
+     * 为打开与握手共用同一身份有效性规则，不续期、不吞掉检查故障。
+     *
+     * @param sessions        服务端提供的检查器
+     * @param callerSessionId 原可信会话身份
+     * @throws NullPointerException 任一参数为空
+     * @throws SecurityException    身份已经失效
+     * @throws RuntimeException     身份检查发生技术故障
+     */
+    private static void requireActive(CallerSessionValidity sessions, UUID callerSessionId) {
+        Objects.requireNonNull(sessions, "Session validity must not be null");
+        Objects.requireNonNull(callerSessionId, "Caller session id must not be null");
+        if (!sessions.isActive(callerSessionId)) {
+            throw new SecurityException("Caller session is inactive");
         }
     }
 
@@ -375,7 +444,7 @@ public final class SshTerminalStreamService {
      * @param failure 原始故障
      * @param extra   后续清理或登记故障
      */
-    private static void preserveFailure(Throwable failure, Throwable extra) {
+    static void preserveFailure(Throwable failure, Throwable extra) {
         if (extra == failure) {
             return;
         }

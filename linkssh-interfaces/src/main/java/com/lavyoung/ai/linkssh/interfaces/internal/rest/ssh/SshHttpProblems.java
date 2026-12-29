@@ -135,7 +135,12 @@ public enum SshHttpProblems implements HttpProblemDefinition {
      *
      * <p>不表示终端已经释放，也不提供自动重试保证。</p>
      */
-    TERMINAL_FAILED(HttpStatus.INTERNAL_SERVER_ERROR, "EXECUTION.TERMINAL_FAILED");
+    TERMINAL_FAILED(HttpStatus.INTERNAL_SERVER_ERROR, "EXECUTION.TERMINAL_FAILED"),
+
+    /**
+     * 终端当前不可绑定，统一隐藏未知、无权及已被占用的状态。
+     */
+    TERMINAL_NOT_AVAILABLE(HttpStatus.NOT_FOUND, "EXECUTION.TERMINAL_NOT_AVAILABLE");
 
     /**
      * 对外返回的 HTTP 状态。

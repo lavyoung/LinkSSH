@@ -181,6 +181,71 @@ final class SshTerminalStreamRegistry {
     }
 
     /**
+     * 为已认证调用者原子预留唯一候选绑定。
+     *
+     * <p>未知、无权、已到期、已有候选、活动中及停止接入统一返回空结果。
+     * 身份有效性、Origin 和协议版本仍由握手入口在锁外检查。</p>
+     *
+     * @param callerSessionId 可信认证入口提供的会话身份
+     * @param terminalId      待绑定的终端
+     * @return 仅供服务端保存的原始绑定对象，不可绑定时为空
+     * @throws NullPointerException 任一标识为空
+     */
+    synchronized Optional<SshTerminalStream.Attachment> beginAttach(UUID callerSessionId, SshTerminalId terminalId) {
+        Optional<Reservation> owned = findOwned(callerSessionId, terminalId);
+        if (stopping) {
+            return Optional.empty();
+        }
+        return owned.flatMap(this::findIndexed)
+            .flatMap(stream -> stream.beginAttach(System.nanoTime()));
+    }
+
+    /**
+     * 握手成功并再次验证身份后，原子激活同一绑定。
+     *
+     * @param attachment 握手入口保存的原始绑定对象
+     * @return 本次首次激活成功时返回 true
+     * @throws NullPointerException 绑定对象为空
+     */
+    synchronized boolean completeAttach(SshTerminalStream.Attachment attachment) {
+        Objects.requireNonNull(attachment, "Terminal attachment must not be null");
+        if (stopping) {
+            return false;
+        }
+        return findAttachment(attachment)
+            .map(stream -> stream.completeAttach(attachment, System.nanoTime()))
+            .orElse(false);
+    }
+
+    /**
+     * 握手失败时撤销本次绑定，不能撤销新连接或恢复活动连接。
+     *
+     * @param attachment 握手入口保存的原始绑定对象
+     * @return 本次成功恢复原等待绑定状态时返回 true
+     * @throws NullPointerException 绑定对象为空
+     */
+    synchronized boolean abortAttach(SshTerminalStream.Attachment attachment) {
+        Objects.requireNonNull(attachment, "Terminal attachment must not be null");
+        if (stopping) {
+            return false;
+        }
+        return findAttachment(attachment)
+            .map(stream -> stream.abortAttach(attachment, System.nanoTime()))
+            .orElse(false);
+    }
+
+    /**
+     * 在注册表锁内复核绑定所属的原始操作及终端双索引。
+     *
+     * @param attachment 服务端保存的绑定对象
+     * @return 对应流，原始操作失效或终端不匹配时为空
+     */
+    private Optional<SshTerminalStream> findAttachment(SshTerminalStream.Attachment attachment) {
+        return findIndexed(attachment.reservation())
+            .filter(stream -> stream.terminalId().orElseThrow().equals(attachment.terminalId()));
+    }
+
+    /**
      * 处理用户显式关闭请求。
      *
      * <p>归属检查与关闭决定在同一把锁内完成，
