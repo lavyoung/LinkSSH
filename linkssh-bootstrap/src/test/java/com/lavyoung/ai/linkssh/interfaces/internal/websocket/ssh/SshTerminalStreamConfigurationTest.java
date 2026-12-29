@@ -9,6 +9,7 @@ import com.lavyoung.ai.linkssh.execution.SshTerminalSize;
 import com.lavyoung.ai.linkssh.interfaces.CallerSessionValidity;
 import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStream.Attachment;
 import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStreamRegistry.Reservation;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -17,6 +18,7 @@ import org.springframework.boot.convert.ApplicationConversionService;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
+import org.springframework.web.socket.WebSocketSession;
 
 import java.time.Duration;
 import java.util.UUID;
@@ -37,6 +39,7 @@ import static org.mockito.Mockito.*;
  * @version 0.1.0
  */
 class SshTerminalStreamConfigurationTest {
+    private final WebSocketSession socket = mock(WebSocketSession.class);
 
     private final SshTerminalManagement terminals = mock(SshTerminalManagement.class);
 
@@ -47,6 +50,11 @@ class SshTerminalStreamConfigurationTest {
         .withUserConfiguration(SshTerminalStreamConfiguration.class,
             SshTerminalTaskConfiguration.class, SshTerminalCleanupDiagnostics.class)
         .withPropertyValues("spring.profiles.active=desktop-local");
+
+    @BeforeEach
+    void makeTheCandidateSocketOpen() {
+        when(socket.isOpen()).thenReturn(true);
+    }
 
     @Test
     void defaultCapacityComesFromApplicationYamlAndAllStreamBeansAreSingletons() {
@@ -110,9 +118,14 @@ class SshTerminalStreamConfigurationTest {
                 Attachment first = service.beginAttach(caller, opened.terminalId(), sessions).orElseThrow();
                 assertTrue(service.abortAttach(first));
                 Attachment current = service.beginAttach(caller, opened.terminalId(), sessions).orElseThrow();
-                assertTrue(service.completeAttach(current, sessions));
-                assertFalse(service.completeAttach(first, sessions));
+                assertTrue(service.completeAttach(current, socket, sessions));
+                assertFalse(service.completeAttach(first, socket, sessions));
                 assertFalse(service.abortAttach(first));
+                doAnswer(call -> {
+                    assertFalse(Thread.holdsLock(registry));
+                    service.connectionClosed(current, socket);
+                    return null;
+                }).when(socket).close(any(org.springframework.web.socket.CloseStatus.class));
                 service.close(caller, opened.terminalId(), budget);
                 assertEquals(0, registry.size());
                 assertThat(registry.findOwned(caller, opened.terminalId())).isEmpty();

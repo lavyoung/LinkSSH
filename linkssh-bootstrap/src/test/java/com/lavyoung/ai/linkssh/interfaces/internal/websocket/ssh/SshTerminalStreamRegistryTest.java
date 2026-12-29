@@ -12,6 +12,7 @@ import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStre
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.web.socket.WebSocketSession;
 
 import java.util.*;
 import java.util.concurrent.*;
@@ -25,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * @version 0.1.0
  */
 class SshTerminalStreamRegistryTest {
+    private final WebSocketSession socket = org.mockito.Mockito.mock(WebSocketSession.class);
 
     private static final long ATTACH_NANOS = TimeUnit.SECONDS.toNanos(10);
 
@@ -799,7 +801,7 @@ class SshTerminalStreamRegistryTest {
         assertEquals(Publication.PUBLISHED, registry.publishOpened(entry, opened, ATTACH_NANOS));
         assertThrows(NullPointerException.class, () -> registry.beginAttach(null, opened.terminalId()));
         assertThrows(NullPointerException.class, () -> registry.beginAttach(caller, null));
-        assertThrows(NullPointerException.class, () -> registry.completeAttach(null));
+        assertThrows(NullPointerException.class, () -> registry.completeAttach(null, socket));
         assertThrows(NullPointerException.class, () -> registry.abortAttach(null));
         assertTrue(registry.beginAttach(UUID.randomUUID(), opened.terminalId()).isEmpty());
         assertTrue(registry.beginAttach(caller, SshTerminalId.newId()).isEmpty());
@@ -838,8 +840,8 @@ class SshTerminalStreamRegistryTest {
             assertEquals(1, accepted.size());
             assertEquals(1, registry.size());
             assertSame(entry, accepted.getFirst().reservation());
-            assertTrue(registry.completeAttach(accepted.getFirst()));
-            assertFalse(registry.completeAttach(accepted.getFirst()));
+            assertTrue(registry.completeAttach(accepted.getFirst(), socket));
+            assertFalse(registry.completeAttach(accepted.getFirst(), socket));
             assertTrue(registry.beginAttach(caller, opened.terminalId()).isEmpty());
         }
     }
@@ -852,14 +854,14 @@ class SshTerminalStreamRegistryTest {
         registry.publishOpened(entry, opened, ATTACH_NANOS);
         Attachment first = registry.beginAttach(caller, opened.terminalId()).orElseThrow();
         Attachment copy = new Attachment(first.reservation(), first.terminalId(), first.connectionId());
-        assertFalse(registry.completeAttach(copy));
+        assertFalse(registry.completeAttach(copy, socket));
         assertFalse(registry.abortAttach(copy));
         assertTrue(registry.abortAttach(first));
         Attachment next = registry.beginAttach(caller, opened.terminalId()).orElseThrow();
         assertNotEquals(first.connectionId(), next.connectionId());
-        assertFalse(registry.completeAttach(first));
+        assertFalse(registry.completeAttach(first, socket));
         assertFalse(registry.abortAttach(first));
-        assertTrue(registry.completeAttach(next));
+        assertTrue(registry.completeAttach(next, socket));
         assertFalse(registry.abortAttach(next));
         assertEquals(1, registry.size());
     }
@@ -873,10 +875,10 @@ class SshTerminalStreamRegistryTest {
         Attachment candidate = registry.beginAttach(caller, opened.terminalId()).orElseThrow();
         registry.beginShutdown();
         assertTrue(registry.beginAttach(caller, opened.terminalId()).isEmpty());
-        assertFalse(registry.completeAttach(candidate));
+        assertFalse(registry.completeAttach(candidate, socket));
         assertFalse(registry.abortAttach(candidate));
         assertThrows(NullPointerException.class, () -> registry.beginAttach(null, opened.terminalId()));
-        assertThrows(NullPointerException.class, () -> registry.completeAttach(null));
+        assertThrows(NullPointerException.class, () -> registry.completeAttach(null, socket));
         assertThrows(NullPointerException.class, () -> registry.abortAttach(null));
         assertEquals(1, registry.size());
         CloseHandle close = registry.beginClose(entry, CloseReason.SHUTDOWN).orElseThrow();
@@ -897,9 +899,9 @@ class SshTerminalStreamRegistryTest {
         Opened reused = new Opened(opened.terminalId(), replacement.sessionId(), opened.size());
         assertEquals(Publication.PUBLISHED, registry.publishOpened(replacement, reused, ATTACH_NANOS));
         Attachment current = registry.beginAttach(caller, reused.terminalId()).orElseThrow();
-        assertFalse(registry.completeAttach(old));
+        assertFalse(registry.completeAttach(old, socket));
         assertFalse(registry.abortAttach(old));
-        assertTrue(registry.completeAttach(current));
+        assertTrue(registry.completeAttach(current, socket));
         assertEquals(1, registry.size());
     }
 
@@ -914,7 +916,7 @@ class SshTerminalStreamRegistryTest {
         try (ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor()) {
             Future<Boolean> activation = workers.submit(() -> {
                 start.await();
-                return registry.completeAttach(candidate);
+                return registry.completeAttach(candidate, socket);
             });
             Future<CloseHandle> closing = workers.submit(() -> {
                 start.await();
@@ -924,11 +926,11 @@ class SshTerminalStreamRegistryTest {
             activation.get(3, TimeUnit.SECONDS);
             CloseHandle close = closing.get(3, TimeUnit.SECONDS);
             assertInstanceOf(CloseAttempt.class, close.decision());
-            assertFalse(registry.completeAttach(candidate));
+            assertFalse(registry.completeAttach(candidate, socket));
             assertFalse(registry.abortAttach(candidate));
             assertEquals(1, registry.size());
             assertTrue(registry.completeClose(close));
-            assertFalse(registry.completeAttach(candidate));
+            assertFalse(registry.completeAttach(candidate, socket));
             assertEquals(0, registry.size());
         }
     }
@@ -945,7 +947,7 @@ class SshTerminalStreamRegistryTest {
         assertEquals(1, registry.size());
         assertSame(Rejection.CAPACITY_EXCEEDED, registry.reserve(caller, SshSessionId.newId()));
         assertTrue(registry.beginAttach(caller, opened.terminalId()).isEmpty());
-        assertFalse(registry.completeAttach(candidate));
+        assertFalse(registry.completeAttach(candidate, socket));
         assertFalse(registry.abortAttach(candidate));
         CloseHandle retry = registry.beginClose(caller, opened.terminalId()).orElseThrow();
         assertTrue(registry.completeClose(retry));
@@ -975,10 +977,10 @@ class SshTerminalStreamRegistryTest {
         Attachment firstCandidate = registry.beginAttach(caller, firstOpened.terminalId()).orElseThrow();
         Attachment secondCandidate = registry.beginAttach(caller, secondOpened.terminalId()).orElseThrow();
         assertTrue(registry.abortAttach(firstCandidate));
-        assertTrue(registry.completeAttach(secondCandidate));
-        assertFalse(registry.completeAttach(firstCandidate));
+        assertTrue(registry.completeAttach(secondCandidate, socket));
+        assertFalse(registry.completeAttach(firstCandidate, socket));
         Attachment retried = registry.beginAttach(caller, firstOpened.terminalId()).orElseThrow();
-        assertTrue(registry.completeAttach(retried));
+        assertTrue(registry.completeAttach(retried, socket));
         assertEquals(2, registry.size());
     }
 

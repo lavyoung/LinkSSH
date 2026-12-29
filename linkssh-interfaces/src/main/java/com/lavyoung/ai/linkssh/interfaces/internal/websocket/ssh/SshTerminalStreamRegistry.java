@@ -6,6 +6,7 @@ import com.lavyoung.ai.linkssh.execution.SshTerminalManagement;
 import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStream.CloseDecision;
 import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStream.CloseReason;
 import org.jspecify.annotations.Nullable;
+import org.springframework.web.socket.WebSocketSession;
 
 import java.util.*;
 import java.util.concurrent.TimeUnit;
@@ -201,20 +202,39 @@ final class SshTerminalStreamRegistry {
     }
 
     /**
-     * 握手成功并再次验证身份后，原子激活同一绑定。
+     * 握手成功并再次验证身份后，原子接管连接并激活同一绑定。
      *
      * @param attachment 握手入口保存的原始绑定对象
+     * @param session    本候选的原始数据连接
      * @return 本次首次激活成功时返回 true
-     * @throws NullPointerException 绑定对象为空
+     * @throws NullPointerException 绑定对象或连接为空
      */
-    synchronized boolean completeAttach(SshTerminalStream.Attachment attachment) {
+    synchronized boolean completeAttach(SshTerminalStream.Attachment attachment, WebSocketSession session) {
         Objects.requireNonNull(attachment, "Terminal attachment must not be null");
+        Objects.requireNonNull(session, "WebSocket session must not be null");
         if (stopping) {
             return false;
         }
         return findAttachment(attachment)
-            .map(stream -> stream.completeAttach(attachment, System.nanoTime()))
+            .map(stream -> stream.completeAttach(attachment, session, System.nanoTime()))
             .orElse(false);
+    }
+
+    /**
+     * 原子核验关闭回调归属，停止接入后仍接收已有连接的关闭事实。
+     *
+     * @param attachment 原始绑定
+     * @param session    原始数据连接
+     * @return 供服务在锁外完成通知的连接，未知、旧代次或未激活时为空
+     * @throws NullPointerException 任一参数为空
+     */
+    synchronized Optional<SshTerminalStream.Connection> connectionClosed(SshTerminalStream.Attachment attachment,
+                                                                         WebSocketSession session) {
+        Objects.requireNonNull(attachment, "Terminal attachment must not be null");
+        Objects.requireNonNull(session, "WebSocket session must not be null");
+
+        return findAttachment(attachment)
+            .flatMap(stream -> stream.connectionClosed(attachment, session, System.nanoTime()));
     }
 
     /**

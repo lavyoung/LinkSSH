@@ -112,7 +112,7 @@ CRUD 基类。
 请求关闭不归还流额度，清理失败保留登记。该状态能力已被握手拦截组件调用，
 实际网络路由、连接及传输任务仍未接入，不代表活动连接资源已经能被完整回收。
 
-`SshTerminalStreamService` 协调流打开、发布、绑定状态及显式关闭。包内打开入口复用
+`SshTerminalStreamService` 协调流打开、发布、数据连接归属及显式关闭。包内打开入口复用
 `OpenCommand` / `OpenResult`，服务端 `OpenPolicy` 提供会话有效性检查、绑定预算和独立补偿预算。
 网络打开前预留流额度，收到 `Opened` 后复核身份与打开总预算，再进入 `WAITING_ATTACH`。
 打开未交付时的候选资源由 Execution 回收；交付后无法发布时，通过原预留取得补偿执行权，
@@ -140,6 +140,16 @@ CRUD 基类。
 两种入口共用 `closeWithinBudget`，将登记查询耗时计入同一预算，只有取得执行权
 的一方调用 Execution；其他调用方在锁外等待共享结果。等待超时不取消实际清理，
 自动超时请求不重试 `CLEANUP_FAILED`，清理失败仍保留登记和额度。
+
+确认绑定时流接管原始 `WebSocketSession`，本轮关闭执行权保留同一连接引用。
+连接关闭事实由 `connectionClosed` 核验原始绑定和原始连接后，在注册表锁外通知；
+回调早于激活时撤销候选，停止接入后仍接收已有连接的关闭事实。
+统一关闭使用共享剩余预算尝试 Shell 与数据连接，一方失败仍尝试另一方，保留
+原始异常、suppressed、中断及严重错误。关闭请求返回或 `isOpen=false` 不证明回调
+已到，等待超时保留登记和额度；重试复用已确认的连接关闭事实。
+底层 `WebSocketSession.close` 不承诺可中断或满足硬截止时间，实际工作主体未退出
+时清理协调器仍保留任务位置。当前实现未包含传输任务、在途载荷或实际 Handler，
+这些资源接入后仍须纳入相同收尾条件，不能据此宣称实时终端已经完成。
 
 `SshTerminalStreamConfiguration` 在 `desktop-local` 下将注册表和流服务装配为共享 Bean，
 流容量复用 `linkssh.ssh.terminal.max-terminals`，实际终端操作注入 Execution 的

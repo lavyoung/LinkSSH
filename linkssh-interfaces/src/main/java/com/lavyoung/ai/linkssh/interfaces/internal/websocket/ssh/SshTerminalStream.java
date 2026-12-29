@@ -3,7 +3,11 @@ package com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh;
 import com.lavyoung.ai.linkssh.execution.SshTerminalId;
 import com.lavyoung.ai.linkssh.execution.SshTerminalManagement;
 import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStreamRegistry.Reservation;
+import org.jspecify.annotations.Nullable;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.WebSocketSession;
 
+import java.io.IOException;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -52,6 +56,10 @@ final class SshTerminalStream {
      * 当前候选或活动连接的原始绑定对象，只在注册表锁内访问。
      */
     private Attachment attachment;
+    /**
+     * 当前流持有的数据连接及关闭事实，尚未激活时为空。
+     */
+    private @Nullable Connection connection;
     /**
      * 尚未解决的清理故障。
      *
@@ -208,19 +216,48 @@ final class SshTerminalStream {
     }
 
     /**
-     * 握手成功并再次验证身份后，确认同一候选连接进入活动状态。
+     * 握手成功并再次验证身份后，接管连接并进入活动状态。
      *
      * @param candidate 服务端保存的原始绑定对象
+     * @param session 本次握手成功的原始 WebSocket 连接
      * @param nowNanos  当前单调时钟读数
      * @return 本次首次激活成功时返回 true，迟到、重复或到期时返回 false
-     * @throws NullPointerException 绑定对象为空
+     * @throws NullPointerException 绑定对象或连接为空
      */
-    boolean completeAttach(Attachment candidate, long nowNanos) {
+    boolean completeAttach(Attachment candidate, WebSocketSession session, long nowNanos) {
+        Objects.requireNonNull(session, "WebSocket session must not be null");
         if (!isCurrentAttachment(candidate) || isAttachExpired(nowNanos)) {
             return false;
         }
+
+        connection = new Connection(session);
         state = ACTIVE;
         return true;
+    }
+
+    /**
+     * 在注册表锁内核验连接关闭回调的归属。
+     *
+     * <p>连接在激活前关闭时撤销候选，阻止迟到激活。
+     * 已经激活时返回对应连接，由流服务在锁外提交关闭事实。</p>
+     *
+     * @param candidate 关闭回调关联的原始绑定对象
+     * @param session   发出关闭回调的原始 WebSocket 连接
+     * @param nowNanos  当前单调时钟读数
+     * @return 当前流持有的对应连接，不属于当前连接时为空
+     * @throws NullPointerException 绑定对象或连接为空
+     */
+    Optional<Connection> connectionClosed(Attachment candidate, WebSocketSession session, long nowNanos) {
+        Objects.requireNonNull(candidate, "Terminal attachment must not be null");
+        Objects.requireNonNull(session, "WebSocket session must not be null");
+        if (attachment != candidate) {
+            return Optional.empty();
+        }
+        if (connection == null) {
+            abortAttach(candidate, nowNanos);
+            return Optional.empty();
+        }
+        return connection.owns(session) ? Optional.of(connection) : Optional.empty();
     }
 
     /**
@@ -310,7 +347,7 @@ final class SshTerminalStream {
      * @return 本轮独占的关闭执行权
      */
     private CloseAttempt startClose(CloseReason reason) {
-        closeAttempt = new CloseAttempt(reason);
+        closeAttempt = new CloseAttempt(reason, connection);
         state = CLOSING;
 
         return closeAttempt;
@@ -377,7 +414,64 @@ final class SshTerminalStream {
     }
 
     /**
-     * 当前待绑定阶段支持的关闭来源。
+     * 持有本流的真实 WebSocket 及由关闭回调提交的结束事实。
+     *
+     * <p>私有 Future 只允许内部等待和完成，不暴露取消入口。
+     * close 请求返回、isOpen 为 false 均不能替代关闭回调。</p>
+     *
+     * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
+     * @version 0.1.0
+     */
+    static final class Connection {
+        /**
+         * 原始连接对象，使用对象身份核验回调归属。
+         */
+        private final WebSocketSession session;
+        /**
+         * 只由可信关闭回调完成，重试清理复用同一事实。
+         */
+        private final CompletableFuture<Void> closed = new CompletableFuture<>();
+
+        private Connection(WebSocketSession session) {
+            this.session = Objects.requireNonNull(session, "WebSocket session must not be null");
+        }
+
+        boolean owns(WebSocketSession candidate) {
+            return session == candidate;
+        }
+
+        boolean markClosed() {
+            return closed.complete(null);
+        }
+
+        /**
+         * 在锁外请求关闭，并用剩余预算等待关闭回调。
+         *
+         * <p>底层 close 调用不承诺可中断或满足硬截止时间；返回后扣除其耗时。
+         * 回调未到则报告超时，不取消关闭事实，也不释放资源额度。</p>
+         *
+         * @param remainingNanos 当前共享剩余预算，非正数时仍请求关闭，但不增加回调等待预算
+         * @throws IOException          底层关闭请求失败
+         * @throws InterruptedException 等待中断，由流服务恢复标记
+         * @throws TimeoutException     尚未确认关闭
+         */
+        void close(long remainingNanos) throws IOException, InterruptedException, TimeoutException {
+            long started = System.nanoTime();
+            if (!closed.isDone()) {
+                session.close(CloseStatus.NORMAL);
+            }
+
+            long remaining = Math.max(0, remainingNanos - (System.nanoTime() - started));
+            try {
+                closed.get(remaining, TimeUnit.NANOSECONDS);
+            } catch (ExecutionException e) {
+                throw new IllegalStateException("WebSocket close acknowledgement failed", e);
+            }
+        }
+    }
+
+    /**
+     * 终端流支持的关闭来源。
      */
     enum CloseReason {
 
@@ -470,6 +564,11 @@ final class SshTerminalStream {
         private final CloseReason reason;
 
         /**
+         * 本轮必须确认关闭的原连接，未绑定时为空。
+         */
+        private final @Nullable Connection connection;
+
+        /**
          * 本轮关闭的共享结果。
          * 不向等待方暴露可修改的 Future。
          */
@@ -479,9 +578,11 @@ final class SshTerminalStream {
          * 创建一轮关闭尝试。
          *
          * @param reason 首次关闭原因
+         * @param connection 本轮持有的数据连接，尚未绑定时为空
          */
-        private CloseAttempt(CloseReason reason) {
+        private CloseAttempt(CloseReason reason, @Nullable Connection connection) {
             this.reason = reason;
+            this.connection = connection;
         }
 
         /**
@@ -491,6 +592,15 @@ final class SshTerminalStream {
          */
         CloseReason reason() {
             return reason;
+        }
+
+        /**
+         * 返回本轮需要回收的数据连接。
+         *
+         * @return 本轮持有的数据连接，尚未绑定时为空
+         */
+        Optional<Connection> connection() {
+            return Optional.ofNullable(connection);
         }
 
         /**

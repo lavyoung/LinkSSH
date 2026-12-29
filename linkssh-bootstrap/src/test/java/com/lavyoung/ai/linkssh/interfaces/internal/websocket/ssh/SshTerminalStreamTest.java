@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.web.socket.WebSocketSession;
 
 import java.util.UUID;
 import java.util.concurrent.*;
@@ -27,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * @version 0.1.0
  */
 class SshTerminalStreamTest {
+    private final WebSocketSession socket = org.mockito.Mockito.mock(WebSocketSession.class);
 
     private final SshSessionId parent = SshSessionId.newId();
     private final Reservation reservation = new Reservation(UUID.randomUUID(), UUID.randomUUID(), parent);
@@ -425,7 +427,7 @@ class SshTerminalStreamTest {
     @Test
     void attachmentArgumentsAndUnpublishedStreamsCannotAcquireBinding() {
         assertTrue(stream.beginAttach(100).isEmpty());
-        assertThrows(NullPointerException.class, () -> stream.completeAttach(null, 100));
+        assertThrows(NullPointerException.class, () -> stream.completeAttach(null, socket, 100));
         assertThrows(NullPointerException.class, () -> stream.abortAttach(null, 100));
         assertThrows(NullPointerException.class,
             () -> new Attachment(null, opened.terminalId(), UUID.randomUUID()));
@@ -449,9 +451,9 @@ class SshTerminalStreamTest {
         assertEquals(ATTACHING, stream.state());
         assertTrue(stream.beginAttach(102).isEmpty());
         assertTrue(stream.beginClose(CloseReason.ATTACH_TIMEOUT, 109).isEmpty());
-        assertTrue(stream.completeAttach(candidate, 109));
+        assertTrue(stream.completeAttach(candidate, socket, 109));
         assertEquals(ACTIVE, stream.state());
-        assertFalse(stream.completeAttach(candidate, 109));
+        assertFalse(stream.completeAttach(candidate, socket, 109));
         assertFalse(stream.abortAttach(candidate, 109));
         assertTrue(stream.beginAttach(109).isEmpty());
         assertFalse(stream.isAttachExpired(1000));
@@ -465,16 +467,16 @@ class SshTerminalStreamTest {
         Attachment first = stream.beginAttach(101).orElseThrow();
         Attachment copy = new Attachment(first.reservation(), first.terminalId(), first.connectionId());
         assertEquals(first, copy);
-        assertFalse(stream.completeAttach(copy, 102));
+        assertFalse(stream.completeAttach(copy, socket, 102));
         assertFalse(stream.abortAttach(copy, 102));
         assertTrue(stream.abortAttach(first, 103));
         assertEquals(WAITING_ATTACH, stream.state());
         Attachment next = stream.beginAttach(104).orElseThrow();
         assertNotSame(first, next);
         assertNotEquals(first.connectionId(), next.connectionId());
-        assertFalse(stream.completeAttach(first, 105));
+        assertFalse(stream.completeAttach(first, socket, 105));
         assertFalse(stream.abortAttach(first, 105));
-        assertTrue(stream.completeAttach(next, 106));
+        assertTrue(stream.completeAttach(next, socket, 106));
     }
 
     @ParameterizedTest
@@ -484,13 +486,13 @@ class SshTerminalStreamTest {
         Attachment first = stream.beginAttach(started + 1).orElseThrow();
         assertTrue(stream.abortAttach(first, started + 2));
         Attachment second = stream.beginAttach(started + 3).orElseThrow();
-        assertFalse(stream.completeAttach(second, started + 10));
+        assertFalse(stream.completeAttach(second, socket, started + 10));
         assertFalse(stream.abortAttach(second, started + 10));
         assertTrue(stream.isAttachExpired(started + 10));
         assertEquals(ATTACHING, stream.state());
         CloseAttempt close = startClose(CloseReason.ATTACH_TIMEOUT, started + 10);
         assertEquals(CLOSING, stream.state());
-        assertFalse(stream.completeAttach(second, started + 11));
+        assertFalse(stream.completeAttach(second, socket, started + 11));
         assertTrue(stream.markClosed(close));
     }
 
@@ -500,16 +502,16 @@ class SshTerminalStreamTest {
         stream.markOpened(opened, 100, 10);
         Attachment candidate = stream.beginAttach(101).orElseThrow();
         if (active) {
-            assertTrue(stream.completeAttach(candidate, 102));
+            assertTrue(stream.completeAttach(candidate, socket, 102));
         }
         CloseAttempt close = startClose(CloseReason.EXPLICIT, 103);
-        assertFalse(stream.completeAttach(candidate, 104));
+        assertFalse(stream.completeAttach(candidate, socket, 104));
         assertFalse(stream.abortAttach(candidate, 104));
         IllegalStateException failure = new IllegalStateException("Synthetic cleanup failure");
         assertTrue(stream.markCleanupFailed(close, failure));
         assertTrue(close.fail(failure));
         assertTrue(stream.beginAttach(105).isEmpty());
-        assertFalse(stream.completeAttach(candidate, 105));
+        assertFalse(stream.completeAttach(candidate, socket, 105));
         assertFalse(stream.abortAttach(candidate, 105));
         CloseAttempt retry = startClose(CloseReason.SHUTDOWN, 106);
         assertTrue(stream.markClosed(retry));

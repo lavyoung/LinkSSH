@@ -12,9 +12,11 @@ import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStre
 import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStreamRegistry.Publication;
 import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStreamRegistry.Rejection;
 import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStreamRegistry.Reservation;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.web.socket.WebSocketSession;
 
 import java.time.Duration;
 import java.util.UUID;
@@ -32,6 +34,7 @@ import static org.mockito.Mockito.*;
  * @version 0.1.0
  */
 class SshTerminalStreamServiceTest {
+    private final WebSocketSession socket = mock(WebSocketSession.class);
 
     private static final Duration BUDGET = Duration.ofSeconds(5);
     private final UUID caller = UUID.randomUUID();
@@ -41,6 +44,11 @@ class SshTerminalStreamServiceTest {
     private final SshTerminalStreamRegistry registry = new SshTerminalStreamRegistry(1);
     private final SshTerminalManagement terminals = mock(SshTerminalManagement.class);
     private final SshTerminalStreamService service = new SshTerminalStreamService(registry, terminals);
+
+    @BeforeEach
+    void makeTheCandidateSocketOpen() {
+        when(socket.isOpen()).thenReturn(true);
+    }
 
     @Test
     void invalidArgumentsCannotClaimCloseOrChangeAdmission() {
@@ -211,10 +219,10 @@ class SshTerminalStreamServiceTest {
         assertThrows(NullPointerException.class, () -> service.beginAttach(null, terminal, sessions));
         assertThrows(NullPointerException.class, () -> service.beginAttach(caller, null, sessions));
         assertThrows(NullPointerException.class, () -> service.beginAttach(caller, terminal, null));
-        assertThrows(NullPointerException.class, () -> service.completeAttach(null, sessions));
+        assertThrows(NullPointerException.class, () -> service.completeAttach(null, socket, sessions));
         assertThrows(NullPointerException.class, () -> service.abortAttach(null));
         Attachment candidate = registry.beginAttach(caller, terminal).orElseThrow();
-        assertThrows(NullPointerException.class, () -> service.completeAttach(candidate, null));
+        assertThrows(NullPointerException.class, () -> service.completeAttach(candidate, socket, null));
         assertTrue(service.abortAttach(candidate));
         assertEquals(1, registry.size());
         verifyNoInteractions(sessions, terminals);
@@ -233,7 +241,7 @@ class SshTerminalStreamServiceTest {
         Attachment candidate = service.beginAttach(caller, terminal, sessions).orElseThrow();
         assertSame(original, candidate.reservation());
         assertEquals(1, checks.get());
-        assertTrue(service.completeAttach(candidate, sessions));
+        assertTrue(service.completeAttach(candidate, socket, sessions));
         assertEquals(2, checks.get());
         assertEquals(1, registry.size());
         verifyNoInteractions(terminals);
@@ -255,7 +263,7 @@ class SshTerminalStreamServiceTest {
         AtomicInteger checks = new AtomicInteger();
         CallerSessionValidity sessions = ignored -> checks.incrementAndGet() == 1;
         Attachment candidate = service.beginAttach(caller, terminal, sessions).orElseThrow();
-        assertThrows(SecurityException.class, () -> service.completeAttach(candidate, sessions));
+        assertThrows(SecurityException.class, () -> service.completeAttach(candidate, socket, sessions));
         assertTrue(service.abortAttach(candidate));
         assertEquals(2, checks.get(), "Abort must not require a still-active identity");
         assertEquals(1, registry.size());
@@ -280,7 +288,7 @@ class SshTerminalStreamServiceTest {
         };
         IllegalStateException observed = assertThrows(IllegalStateException.class, () -> {
             if (confirming) {
-                service.completeAttach(candidate, unavailable);
+                service.completeAttach(candidate, socket, unavailable);
             } else {
                 service.beginAttach(caller, terminal, unavailable);
             }
@@ -303,10 +311,10 @@ class SshTerminalStreamServiceTest {
         Attachment first = service.beginAttach(caller, terminal, ignored -> true).orElseThrow();
         assertTrue(service.abortAttach(first));
         Attachment current = service.beginAttach(caller, terminal, ignored -> true).orElseThrow();
-        assertFalse(service.completeAttach(first, ignored -> true));
+        assertFalse(service.completeAttach(first, socket, ignored -> true));
         assertFalse(service.abortAttach(first));
-        assertTrue(service.completeAttach(current, ignored -> true));
-        assertFalse(service.completeAttach(current, ignored -> true));
+        assertTrue(service.completeAttach(current, socket, ignored -> true));
+        assertFalse(service.completeAttach(current, socket, ignored -> true));
         assertFalse(service.abortAttach(current));
         assertEquals(1, registry.size());
         verifyNoInteractions(terminals);
@@ -330,7 +338,7 @@ class SshTerminalStreamServiceTest {
             return true;
         };
         try (ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor()) {
-            Future<Boolean> completion = workers.submit(() -> service.completeAttach(candidate, delayed));
+            Future<Boolean> completion = workers.submit(() -> service.completeAttach(candidate, socket, delayed));
             try {
                 assertTrue(checking.await(3, TimeUnit.SECONDS));
                 registry.beginShutdown();

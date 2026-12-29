@@ -17,6 +17,7 @@ import org.springframework.boot.convert.ApplicationConversionService;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
+import org.springframework.web.socket.WebSocketSession;
 
 import java.time.Duration;
 import java.util.UUID;
@@ -38,6 +39,7 @@ import static org.mockito.Mockito.*;
  * @version 0.1.0
  */
 class SshTerminalStreamLifecycleTest {
+    private final WebSocketSession socket = mock(WebSocketSession.class);
     private final SshTerminalManagement terminals = mock(SshTerminalManagement.class);
     private final SshTerminalCleanupDiagnostics diagnostics = spy(new SshTerminalCleanupDiagnostics());
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
@@ -307,7 +309,7 @@ class SshTerminalStreamLifecycleTest {
             }).when(terminals).close(eq(caller), eq(opened.terminalId()), any(Duration.class));
             context.getBean(SshTerminalStreamLifecycle.class).start();
             await().atMost(5, TimeUnit.SECONDS).until(() -> registry.size() == 0 && cleanup.size() == 0);
-            assertFalse(registry.completeAttach(candidate));
+            assertFalse(registry.completeAttach(candidate, socket));
             assertFalse(registry.abortAttach(candidate));
             verify(terminals).open(any());
             verify(terminals).close(eq(caller), eq(opened.terminalId()), any(Duration.class));
@@ -331,7 +333,7 @@ class SshTerminalStreamLifecycleTest {
             assertTrue(lifecycle.isShutdownComplete());
             assertEquals(0, registry.size());
             assertEquals(0, context.getBean(SshTerminalCleanupCoordinator.class).size());
-            assertFalse(registry.completeAttach(candidate));
+            assertFalse(registry.completeAttach(candidate, socket));
             assertFalse(registry.abortAttach(candidate));
             verify(terminals).close(eq(candidate.reservation().callerSessionId()),
                 eq(candidate.terminalId()), any(Duration.class));
@@ -363,7 +365,7 @@ class SshTerminalStreamLifecycleTest {
                     assertTrue(entered.await(3, TimeUnit.SECONDS));
                     assertEquals(1, registry.size());
                     assertFalse(closing.isDone());
-                    assertFalse(registry.completeAttach(candidate));
+                    assertFalse(registry.completeAttach(candidate, socket));
                     assertFalse(registry.abortAttach(candidate));
                     assertTrue(registry.beginAttach(candidate.reservation().callerSessionId(), candidate.terminalId()).isEmpty());
                 } finally {
@@ -372,7 +374,7 @@ class SshTerminalStreamLifecycleTest {
                 closing.get(3, TimeUnit.SECONDS);
             }
             assertEquals(0, registry.size());
-            assertFalse(registry.completeAttach(candidate));
+            assertFalse(registry.completeAttach(candidate, socket));
             assertFalse(registry.abortAttach(candidate));
             verify(terminals).close(eq(candidate.reservation().callerSessionId()),
                 eq(candidate.terminalId()), any(Duration.class));
@@ -387,7 +389,7 @@ class SshTerminalStreamLifecycleTest {
      * @param active   是否先确认进入活动状态
      * @return 原始绑定对象，用于验证迟到回调隔离
      */
-    private static Attachment bindingCandidate(SshTerminalStreamRegistry registry, boolean active) {
+    private Attachment bindingCandidate(SshTerminalStreamRegistry registry, boolean active) throws Exception {
         Reservation reservation = assertInstanceOf(Reservation.class,
             registry.reserve(UUID.randomUUID(), SshSessionId.newId()));
         Opened opened = new Opened(SshTerminalId.newId(), reservation.sessionId(), new SshTerminalSize(80, 24));
@@ -395,8 +397,13 @@ class SshTerminalStreamLifecycleTest {
             registry.publishOpened(reservation, opened, Long.MAX_VALUE));
         Attachment candidate = registry.beginAttach(reservation.callerSessionId(), opened.terminalId()).orElseThrow();
         if (active) {
-            assertTrue(registry.completeAttach(candidate));
+            assertTrue(registry.completeAttach(candidate, socket));
         }
+        doAnswer(call -> {
+            assertFalse(Thread.holdsLock(registry));
+            registry.connectionClosed(candidate, socket).ifPresent(SshTerminalStream.Connection::markClosed);
+            return null;
+        }).when(socket).close(any(org.springframework.web.socket.CloseStatus.class));
         return candidate;
     }
 

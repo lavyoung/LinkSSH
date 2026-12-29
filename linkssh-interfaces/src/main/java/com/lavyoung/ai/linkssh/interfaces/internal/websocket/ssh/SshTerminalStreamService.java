@@ -12,7 +12,10 @@ import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStre
 import lombok.AccessLevel;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
+import org.springframework.web.socket.WebSocketSession;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.Optional;
@@ -22,9 +25,9 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 
 /**
- * 协调终端流的打开、发布和关闭。
+ * 协调终端流的打开、发布、数据连接归属和关闭。
  *
- * <p>当前处理尚未绑定 WebSocket 的终端。注册表管理传输额度及关闭执行权，
+ * <p>注册表管理流额度和关闭执行权，流持有原始数据连接及其关闭事实，
  * Execution 持有实际 SSH 通道。用例调用、身份检查和等待均在注册表锁外执行。
  * 打开入口仅供包内使用，生命周期检查和协议映射就绪后再接入 HTTP。</p>
  *
@@ -94,22 +97,43 @@ public final class SshTerminalStreamService {
     }
 
     /**
-     * 在握手成功后复核原绑定的可信身份，再确认进入活动状态。
+     * 在握手成功后复核身份，并将原始连接交给当前流持有。
      *
-     * <p>检查与登记之间不承诺原子撤销身份，活动期间仍须按操作及周期复核。
-     * 返回 false 或抛出异常时，调用方负责关闭候选网络连接并完成所需流收尾。</p>
-     *
-     * @param attachment 握手入口持有的原始绑定对象
-     * @param sessions   服务端提供的身份有效性检查器
-     * @return 本次首次激活成功时返回 true，迟到、重复、到期或停止时返回 false
+     * @param attachment 原始绑定对象
+     * @param connection 原始 WebSocket 连接
+     * @param sessions   服务端身份有效性检查器
+     * @return 本次首次激活成功时返回 true
      * @throws NullPointerException 任一参数为空
-     * @throws SecurityException    身份已经失效，不激活候选
-     * @throws RuntimeException     身份检查或登记发生技术故障，保留原始异常
+     * @throws SecurityException    身份已经失效
+     * @throws RuntimeException     身份检查或登记故障
      */
-    boolean completeAttach(SshTerminalStream.Attachment attachment, CallerSessionValidity sessions) {
+    boolean completeAttach(SshTerminalStream.Attachment attachment, WebSocketSession connection,
+                           CallerSessionValidity sessions) {
+
         Objects.requireNonNull(attachment, "Terminal attachment must not be null");
+        Objects.requireNonNull(connection, "WebSocket session must not be null");
         requireActive(sessions, attachment.reservation().callerSessionId());
-        return registry.completeAttach(attachment);
+
+        if (!connection.isOpen()) {
+            return false;
+        }
+        return registry.completeAttach(attachment, connection);
+    }
+
+    /**
+     * 由 Handler 的 afterConnectionClosed 提交原始连接的关闭事实。
+     *
+     * <p>不执行或等待终端关闭，不要求身份仍然有效。</p>
+     *
+     * @param attachment 原始绑定对象
+     * @param connection 发出回调的原始连接
+     * @return 首次确认已持有连接关闭时返回 true
+     * @throws NullPointerException 任一参数为空
+     */
+    boolean connectionClosed(SshTerminalStream.Attachment attachment, WebSocketSession connection) {
+        return registry.connectionClosed(attachment, connection)
+            .map(SshTerminalStream.Connection::markClosed)
+            .orElse(false);
     }
 
     /**
@@ -307,7 +331,7 @@ public final class SshTerminalStreamService {
     }
 
     /**
-     * 显式关闭已登记的待绑定终端，保留父 SSH 连接。
+     * 显式关闭已登记的终端及已持有的数据连接，保留父 SSH 连接。
      *
      * <p>未知、已移除、无权访问或仅供内部清理的终端均幂等返回。</p>
      *
@@ -393,22 +417,27 @@ public final class SshTerminalStreamService {
     }
 
     /**
-     * 仅由本轮执行方调用。当前待绑定阶段尚无传输任务或借出载荷。
+     * 由本轮执行方回收终端和数据连接，全部确认完成后释放登记。
      *
-     * @param handle         从注册表取得的本轮执行句柄
-     * @param remainingNanos 从同一预算扣除已用时间后的剩余值
-     * @throws InterruptedException  Execution 关闭被中断
-     * @throws TimeoutException      执行前预算已耗尽
-     * @throws IllegalStateException 本轮成功结果未被注册表接受
+     * @param handle         本轮关闭句柄
+     * @param remainingNanos 当前共享剩余预算
+     * @throws InterruptedException 清理被中断，恢复标记后传播
+     * @throws TimeoutException     预算耗尽或尚未确认连接关闭
+     * @throws RuntimeException     清理失败或登记不一致
      */
-    private void closeOwned(CloseHandle handle, long remainingNanos) throws InterruptedException, TimeoutException {
+    private void closeOwned(CloseHandle handle, long remainingNanos)
+        throws InterruptedException, TimeoutException {
 
         try {
             if (remainingNanos <= 0) {
                 throw new TimeoutException("Terminal close budget exhausted");
             }
-
-            terminals.close(handle.reservation().callerSessionId(), handle.terminalId(), Duration.ofNanos(remainingNanos));
+            closeResources(handle, remainingNanos);
+        } catch (IOException ioFailure) {
+            UncheckedIOException failure =
+                new UncheckedIOException("Terminal connection cleanup failed", ioFailure);
+            submitFailure(handle, failure);
+            throw failure;
         } catch (InterruptedException | TimeoutException | RuntimeException | Error failure) {
             restoreInterrupt(failure);
             submitFailure(handle, failure);
@@ -417,6 +446,61 @@ public final class SshTerminalStreamService {
 
         if (!registry.completeClose(handle)) {
             throw new IllegalStateException("Terminal close result was rejected");
+        }
+    }
+
+    /**
+     * 在同一预算内尝试终端与数据连接回收，一方失败仍尝试另一方。
+     *
+     * @param handle         本轮关闭执行句柄
+     * @param remainingNanos 当前共享剩余预算
+     * @throws IOException          WebSocket 关闭失败
+     * @throws InterruptedException 资源关闭或等待被中断
+     * @throws TimeoutException     数据连接尚未确认关闭
+     */
+    private void closeResources(CloseHandle handle, long remainingNanos)
+        throws IOException, InterruptedException, TimeoutException {
+
+        long started = System.nanoTime();
+        if (!(handle.decision() instanceof SshTerminalStream.CloseAttempt owner)) {
+            throw new IllegalStateException("Terminal cleanup requires the close owner");
+        }
+
+        try {
+            terminals.close(
+                handle.reservation().callerSessionId(),
+                handle.terminalId(),
+                Duration.ofNanos(remainingNanos));
+        } catch (InterruptedException | RuntimeException | Error failure) {
+            try {
+                closeConnection(owner, remainingNanos - (System.nanoTime() - started));
+            } catch (IOException | InterruptedException | TimeoutException | RuntimeException | Error cleanup) {
+                restoreInterrupt(cleanup);
+                preserveFailure(failure, cleanup);
+            } finally {
+                restoreInterrupt(failure);
+            }
+            throw failure;
+        }
+
+        closeConnection(owner, remainingNanos - (System.nanoTime() - started));
+    }
+
+    /**
+     * 本轮持有数据连接时，请求关闭并等待可信回调。
+     *
+     * @param owner          本轮关闭执行权
+     * @param remainingNanos 共享剩余预算
+     * @throws IOException          WebSocket 关闭失败
+     * @throws InterruptedException 等待被中断
+     * @throws TimeoutException     尚未确认连接关闭
+     */
+    private void closeConnection(SshTerminalStream.CloseAttempt owner, long remainingNanos)
+        throws IOException, InterruptedException, TimeoutException {
+
+        Optional<SshTerminalStream.Connection> connection = owner.connection();
+        if (connection.isPresent()) {
+            connection.orElseThrow().close(remainingNanos);
         }
     }
 

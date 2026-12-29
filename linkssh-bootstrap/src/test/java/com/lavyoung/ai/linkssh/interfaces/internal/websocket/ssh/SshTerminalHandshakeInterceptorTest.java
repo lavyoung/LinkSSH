@@ -30,6 +30,7 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.web.socket.WebSocketHandler;
+import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 import org.springframework.web.socket.server.RequestUpgradeStrategy;
 import org.springframework.web.socket.server.support.DefaultHandshakeHandler;
@@ -58,6 +59,7 @@ import static org.mockito.Mockito.*;
  * @version 0.1.0
  */
 class SshTerminalHandshakeInterceptorTest {
+    private final WebSocketSession socket = mock(WebSocketSession.class);
 
     private static final WebSocketHandler HANDLER = new TextWebSocketHandler();
     private static final String KEY = SshTerminalHandshakeInterceptor.ATTACHMENT_ATTRIBUTE;
@@ -74,6 +76,7 @@ class SshTerminalHandshakeInterceptorTest {
 
     @BeforeEach
     void publishAnOwnedTerminalWithoutOpeningANetworkConnection() {
+        when(socket.isOpen()).thenReturn(true);
         Reservation reservation = assertInstanceOf(Reservation.class, registry.reserve(caller, SshSessionId.newId()));
         opened = new Opened(SshTerminalId.newId(), reservation.sessionId(), new SshTerminalSize(80, 24));
         registry.publishOpened(reservation, opened, TimeUnit.SECONDS.toNanos(30));
@@ -96,7 +99,7 @@ class SshTerminalHandshakeInterceptorTest {
         response.setStatus(101);
         after(request, response, null);
         assertNull(request.getAttribute(KEY));
-        assertTrue(streams.completeAttach(candidate, sessions));
+        assertTrue(streams.completeAttach(candidate, socket, sessions));
         assertEquals(1, registry.size());
         assertFalse(streams.abortAttach(candidate));
         verifyNoInteractions(terminals, diagnostics);
@@ -112,7 +115,7 @@ class SshTerminalHandshakeInterceptorTest {
         response.setStatus(400);
         after(request, response, null);
         assertNull(request.getAttribute(KEY));
-        assertFalse(streams.completeAttach(candidate, sessions), "Failed upgrade must not leave a usable candidate");
+        assertFalse(streams.completeAttach(candidate, socket, sessions), "Failed upgrade must not leave a usable candidate");
         assertTrue(streams.beginAttach(caller, opened.terminalId(), sessions).isPresent());
         assertEquals(1, registry.size(), "Releasing a candidate must retain the real terminal's slot");
         verifyNoInteractions(terminals, diagnostics);
@@ -128,7 +131,7 @@ class SshTerminalHandshakeInterceptorTest {
         Attachment candidate = assertInstanceOf(Attachment.class, attributes.get(KEY));
         response.setStatus(status);
         after(request, response, new IllegalStateException("Synthetic upgrade failure"));
-        assertFalse(streams.completeAttach(candidate, sessions));
+        assertFalse(streams.completeAttach(candidate, socket, sessions));
         assertTrue(registry.beginAttach(caller, opened.terminalId()).isPresent());
         assertEquals(1, registry.size());
         verifyNoInteractions(terminals, diagnostics);
@@ -266,7 +269,7 @@ class SshTerminalHandshakeInterceptorTest {
         failed.setStatus(400);
         after(oldRequest, failed, null);
         Attachment current = assertInstanceOf(Attachment.class, currentAttributes.get(KEY));
-        assertTrue(streams.completeAttach(current, sessions));
+        assertTrue(streams.completeAttach(current, socket, sessions));
         assertEquals(1, registry.size());
     }
 
