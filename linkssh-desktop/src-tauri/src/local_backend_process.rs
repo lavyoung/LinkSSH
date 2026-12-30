@@ -196,7 +196,9 @@ impl LocalBackendProcess {
         let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
 
         let sent = match self.child.stdin.take() {
-            Some(mut input) => input.write_all(&SHUTDOWN_FRAME).and_then(|()| input.flush()),
+            Some(mut input) => input
+                .write_all(&SHUTDOWN_FRAME)
+                .and_then(|()| input.flush()),
             None => Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "Local backend shutdown input is unavailable",

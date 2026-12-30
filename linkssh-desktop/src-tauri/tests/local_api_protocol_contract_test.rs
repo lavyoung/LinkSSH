@@ -7,7 +7,10 @@ mod local_api_session {
     include!("../src/local_api_session.rs");
 
     pub(super) fn synthetic_token(bytes: [u8; 32]) -> LocalApiSessionToken {
-        LocalApiSessionToken { token: Zeroizing::new(bytes), startup_attempted: false }
+        LocalApiSessionToken {
+            token: Zeroizing::new(bytes),
+            startup_attempted: false,
+        }
     }
 }
 
@@ -21,12 +24,16 @@ mod local_backend_ready {
 }
 
 fn vectors() -> serde_json::Value {
-    serde_json::from_str(include_str!("../../../docs/contracts/local-api-protocol-v1.json"))
+    serde_json::from_str(include_str!(
+        "../../../docs/contracts/local-api-protocol-v1.json"
+    ))
         .expect("shared synthetic protocol vectors")
 }
 
 fn hex(value: &str) -> Vec<u8> {
-    value.as_bytes().chunks_exact(2)
+    value
+        .as_bytes()
+        .chunks_exact(2)
         .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
         .collect()
 }
@@ -34,14 +41,19 @@ fn hex(value: &str) -> Vec<u8> {
 #[test]
 fn writes_shared_startup_vector_and_matching_authorization() {
     let vector = vectors();
-    let bytes: [u8; 32] = hex(vector["tokenHex"].as_str().unwrap()).try_into().unwrap();
+    let bytes: [u8; 32] = hex(vector["tokenHex"].as_str().unwrap())
+        .try_into()
+        .unwrap();
     let mut token = local_api_session::synthetic_token(bytes);
     let mut frame = Vec::new();
 
     token.send_startup_frame(&mut frame).unwrap();
 
     assert_eq!(frame, hex(vector["startupHex"].as_str().unwrap()));
-    assert_eq!(token.authorization_header().as_str(), vector["authorization"].as_str().unwrap());
+    assert_eq!(
+        token.authorization_header().as_str(),
+        vector["authorization"].as_str().unwrap()
+    );
 }
 
 #[test]
@@ -58,6 +70,8 @@ fn parses_shared_ready_vectors_with_actual_decoder() {
 fn sends_the_shared_shutdown_frame_used_by_process_owner() {
     use std::io::Write;
     let mut output = Vec::new();
-    output.write_all(&local_api_protocol::SHUTDOWN_FRAME).unwrap();
+    output
+        .write_all(&local_api_protocol::SHUTDOWN_FRAME)
+        .unwrap();
     assert_eq!(output, hex(vectors()["shutdownHex"].as_str().unwrap()));
 }

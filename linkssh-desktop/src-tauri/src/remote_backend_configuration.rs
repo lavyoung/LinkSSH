@@ -47,16 +47,13 @@ impl RemoteBackendConfiguration {
             ));
         }
 
-        let document: ConfigurationDocument =
-            serde_json::from_slice(&bytes)
-                .map_err(|cause| io::Error::new(io::ErrorKind::InvalidData, cause))?;
+        let document: ConfigurationDocument = serde_json::from_slice(&bytes)
+            .map_err(|cause| io::Error::new(io::ErrorKind::InvalidData, cause))?;
 
         let base_url = Url::parse(document.base_url.trim())
             .map_err(|cause| io::Error::new(io::ErrorKind::InvalidData, cause))?;
 
-        if !matches!(base_url.scheme(), "http" | "https")
-            || base_url.host_str().is_none()
-        {
+        if !matches!(base_url.scheme(), "http" | "https") || base_url.host_str().is_none() {
             return Err(invalid_configuration(
                 "Remote backend requires an HTTP or HTTPS service URL",
             ));

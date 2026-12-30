@@ -10,7 +10,10 @@ mod local_api_session {
 
     // 仅测试模块访问私有字段，生产类型不增加注入秘密的构造入口。
     pub(super) fn synthetic_token(bytes: [u8; 32]) -> LocalApiSessionToken {
-        LocalApiSessionToken { token: Zeroizing::new(bytes), startup_attempted: false }
+        LocalApiSessionToken {
+            token: Zeroizing::new(bytes),
+            startup_attempted: false,
+        }
     }
 }
 
@@ -29,7 +32,11 @@ fn formats_fixed_length_lowercase_hex_with_leading_zeroes() {
     assert_eq!(header.len(), 71);
     assert!(header.starts_with("Bearer 0001abff"));
     assert!(header[15..].bytes().all(|value| value == b'0'));
-    assert!(header[7..].bytes().all(|value| value.is_ascii_digit() || (b'a'..=b'f').contains(&value)));
+    assert!(
+        header[7..]
+            .bytes()
+            .all(|value| value.is_ascii_digit() || (b'a'..=b'f').contains(&value))
+    );
 }
 
 #[test]
@@ -39,13 +46,19 @@ fn header_and_startup_frame_encode_the_same_token() {
     let mut writer = RecordingWriter::new(usize::MAX);
     token.send_startup_frame(&mut writer).unwrap();
     let after = token.authorization_header();
-    assert!(before.as_bytes() == after.as_bytes(), "formatting must not change the token");
+    assert!(
+        before.as_bytes() == after.as_bytes(),
+        "formatting must not change the token"
+    );
     let mut decoded = Zeroizing::new(Vec::with_capacity(32));
     for pair in after.as_bytes()[7..].chunks_exact(2) {
         let text = std::str::from_utf8(pair).unwrap();
         decoded.push(u8::from_str_radix(text, 16).unwrap());
     }
-    assert!(decoded.as_slice() == &writer.bytes[5..], "header must identify the startup session");
+    assert!(
+        decoded.as_slice() == &writer.bytes[5..],
+        "header must identify the startup session"
+    );
 }
 
 #[test]
@@ -56,14 +69,21 @@ fn clearing_header_buffer_does_not_modify_original_token() {
     assert!(header.is_empty());
     let another = token.authorization_header();
     assert_eq!(another.len(), 71);
-    assert!(another[7..].as_bytes().chunks_exact(2).all(|pair| pair == b"35"));
+    assert!(
+        another[7..]
+            .as_bytes()
+            .chunks_exact(2)
+            .all(|pair| pair == b"35")
+    );
 }
 
 #[test]
 fn writes_exactly_one_java_compatible_frame_and_flushes() {
     let mut token = LocalApiSessionToken::generate().expect("test random source");
     let mut writer = RecordingWriter::new(usize::MAX);
-    token.send_startup_frame(&mut writer).expect("startup frame");
+    token
+        .send_startup_frame(&mut writer)
+        .expect("startup frame");
     assert_eq!(writer.bytes.len(), 37);
     assert!(writer.bytes.starts_with(b"LSAS\x01"));
     assert_eq!(writer.flushes, 1);
@@ -85,7 +105,9 @@ fn retries_an_interrupted_write_within_the_same_attempt() {
     let mut token = LocalApiSessionToken::generate().expect("test random source");
     let mut writer = RecordingWriter::new(usize::MAX);
     writer.interrupt_once = true;
-    token.send_startup_frame(&mut writer).expect("interrupted write");
+    token
+        .send_startup_frame(&mut writer)
+        .expect("interrupted write");
     assert_eq!(writer.bytes.len(), 37);
     assert!(writer.bytes.starts_with(b"LSAS\x01"));
     assert_eq!(writer.flushes, 1);
@@ -94,8 +116,16 @@ fn retries_an_interrupted_write_within_the_same_attempt() {
 #[test]
 fn refuses_second_attempt_after_success_without_touching_another_channel() {
     let mut token = LocalApiSessionToken::generate().expect("test random source");
-    token.send_startup_frame(&mut RecordingWriter::new(usize::MAX)).expect("first frame");
-    assert_eq!(token.send_startup_frame(&mut UntouchedWriter).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    token
+        .send_startup_frame(&mut RecordingWriter::new(usize::MAX))
+        .expect("first frame");
+    assert_eq!(
+        token
+            .send_startup_frame(&mut UntouchedWriter)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
 }
 
 #[test]
@@ -110,7 +140,13 @@ fn preserves_original_failure_and_refuses_retry_after_any_partial_frame() {
         assert_original_failure(&failure, &marker);
         assert_eq!(writer.bytes.len(), limit);
         assert_eq!(writer.flushes, 0);
-        assert_eq!(token.send_startup_frame(&mut UntouchedWriter).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(
+            token
+                .send_startup_frame(&mut UntouchedWriter)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
 }
 
@@ -124,21 +160,38 @@ fn preserves_flush_failure_and_refuses_replay_of_completed_frame() {
     assert_original_failure(&failure, &marker);
     assert_eq!(writer.bytes.len(), 37);
     assert_eq!(writer.flushes, 1);
-    assert_eq!(token.send_startup_frame(&mut UntouchedWriter).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(
+        token
+            .send_startup_frame(&mut UntouchedWriter)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
 }
 
 #[test]
 fn rejects_zero_progress_and_does_not_retry_whole_frame() {
     let mut token = LocalApiSessionToken::generate().expect("test random source");
     let mut writer = RecordingWriter::new(0);
-    assert_eq!(token.send_startup_frame(&mut writer).unwrap_err().kind(), io::ErrorKind::WriteZero);
+    assert_eq!(
+        token.send_startup_frame(&mut writer).unwrap_err().kind(),
+        io::ErrorKind::WriteZero
+    );
     assert_eq!(writer.writes, 1);
     assert_eq!(writer.flushes, 0);
-    assert_eq!(token.send_startup_frame(&mut UntouchedWriter).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(
+        token
+            .send_startup_frame(&mut UntouchedWriter)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
 }
 
 fn assert_original_failure(failure: &io::Error, expected: &Arc<()>) {
-    let original = failure.get_ref().and_then(|error| error.downcast_ref::<SyntheticFailure>())
+    let original = failure
+        .get_ref()
+        .and_then(|error| error.downcast_ref::<SyntheticFailure>())
         .expect("original diagnostic is retained");
     assert!(Arc::ptr_eq(&original.0, expected));
 }
@@ -189,7 +242,10 @@ impl Write for RecordingWriter {
         let mut count = bytes.len().min(self.max_write);
         if let Some((limit, marker)) = &self.fail_at {
             if self.bytes.len() == *limit {
-                return Err(io::Error::new(io::ErrorKind::BrokenPipe, SyntheticFailure(Arc::clone(marker))));
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    SyntheticFailure(Arc::clone(marker)),
+                ));
             }
             count = count.min(limit - self.bytes.len());
         }

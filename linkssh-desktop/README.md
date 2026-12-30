@@ -12,6 +12,15 @@ npm/Cargo 构建体系，不加入 Maven Reactor。
 HTTP 生命周期可用，不代表桌面交互链路已经接通。实施范围见[项目规划](../PROJECT_PLAN.md)
 ，现有连接链路的证据见 [SSH 验收记录](../docs/development/ssh-connection-acceptance.md)。
 
+原生终端桥接提供 `open_terminal_stream`、`send_terminal_message`、
+`consume_terminal_delivery` 与 `close_terminal_stream` 四个主窗口命令。
+页面只传服务端终端标识和有界正文，Endpoint、认证与 Origin 由原生端取得。
+打开返回独立 `connectionId`，后续命令使用该标识；IPC 消费确认不能替代服务端
+OUTPUT_ACK，输出仍须等待 xterm.js write 回调。每个原生实例最多接纳 32 条打开中
+或运行中的连接，关闭等待不提前释放实际连接许可，不自动重试或重放终端输入。
+纯客户端在远程认证未装配时拒绝打开终端，窗口退出先停止接入并等待原生任务，
+再调用一体包的 Java 关闭入口；完整联合停机预算与真实窗口行为见 ADR-0016/0018。
+
 ## 工程结构
 
 ```text
@@ -78,7 +87,13 @@ npm test
 npm run build
 cargo check --manifest-path src-tauri/Cargo.toml --locked
 cargo check --manifest-path src-tauri/Cargo.toml --locked --features bundled-backend
+cargo test --manifest-path src-tauri/Cargo.toml --locked --lib terminal_connections::tests
+cargo test --manifest-path src-tauri/Cargo.toml --locked --features bundled-backend --lib terminal_connections::tests
 ```
+
+原生桥接检查通过生产命令注册表驱动 Tauri MockRuntime，并连接测试自建的 WS 对端。
+Windows/MSVC 的应用和测试程序共用 `src-tauri/windows-app-manifest.xml`，由链接器
+嵌入 Common Controls v6 声明，避免测试程序启动时缺少入口点；其他平台沿用默认构建。
 
 仅运行浏览器页面使用 `npm run dev`。Vite 的 `/api` 代理面向开发后端 `127.0.0.1:8081`；敏感入口仍需满足本地认证协议，浏览器开发不替代一体桌面联调。
 

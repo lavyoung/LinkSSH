@@ -30,7 +30,18 @@ serde_json = "1"
 getrandom = { version = "0.4.3", optional = true }
 zeroize = { version = "1.9.2", optional = true }
 dunce = { version = "1.0.5", optional = true }
+# 终端 WS 握手、TLS 和消息大小限制。
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
+# 使用 Tauri 已有的 Tokio 运行时，声明网络、超时和有界任务通信能力。
+tokio = { version = "1.54.1", features = ["net", "time", "sync", "macros"] }
+# 复用现有 WebSocket Stream/Sink 的读取与发送扩展。
+futures-util = { version = "0.3.34", features = ["sink"] }
+# 解析后端终端 UUID，并生成独立的原生连接和诊断标识。
+uuid = { version = "1.29.2", features = ["v4"] }
 
+[dev-dependencies]
+# 仅测试启用 MockRuntime，验证生产命令注册与 IPC 边界。
+tauri = { version = "2", features = ["test"] }
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
