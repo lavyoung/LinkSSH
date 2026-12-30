@@ -1,5 +1,8 @@
 # 终端流 v1 二进制消息格式
 
+> 本 WebSocket 协议继续用于首版。运行和清理职责按
+> [ADR-0018](../adr/0018-websocket-terminal-simplification.md) 收拢，复用现有 Codec，不重写协议。
+
 本协议细化 [ADR-0016 第 4 节](../adr/0016-terminal-stream-ownership-and-flow-control.md)。
 WebSocket 子协议为 `linkssh.terminal.v1`，每条连接对应一个终端。
 本文件定义数据消息及跨语言共用样本；控制 JSON、握手与数据路由的实现状态见

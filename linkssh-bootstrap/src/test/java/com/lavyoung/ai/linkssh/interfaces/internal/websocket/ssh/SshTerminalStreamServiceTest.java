@@ -1,365 +1,166 @@
 package com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh;
 
-import com.lavyoung.ai.linkssh.execution.SshSessionId;
 import com.lavyoung.ai.linkssh.execution.SshTerminalId;
-import com.lavyoung.ai.linkssh.execution.SshTerminalManagement;
-import com.lavyoung.ai.linkssh.execution.SshTerminalManagement.Opened;
-import com.lavyoung.ai.linkssh.execution.SshTerminalSize;
-import com.lavyoung.ai.linkssh.interfaces.CallerSessionValidity;
 import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStream.Attachment;
-import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStream.CloseAttempt;
-import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStreamRegistry.CloseHandle;
-import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStreamRegistry.Publication;
-import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStreamRegistry.Rejection;
-import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStreamRegistry.Reservation;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
-import org.springframework.web.socket.WebSocketSession;
+import org.junit.jupiter.api.Timeout;
 
 import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicInteger;
 
-import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.*;
 
 /**
- * 验证绑定身份复核及终端显式关闭，保留真实注册表和流状态，仅替换 Execution 公开用例。
- *
+ * 验证终端实际行为与资源边界。
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
  * @version 0.1.0
  */
+@Timeout(15)
 class SshTerminalStreamServiceTest {
-    private final WebSocketSession socket = mock(WebSocketSession.class);
-
-    private static final Duration BUDGET = Duration.ofSeconds(5);
-    private final UUID caller = UUID.randomUUID();
-    private final SshSessionId parent = SshSessionId.newId();
-    private final SshTerminalId terminal = SshTerminalId.newId();
-    private final Opened opened = new Opened(terminal, parent, new SshTerminalSize(80, 24));
-    private final SshTerminalStreamRegistry registry = new SshTerminalStreamRegistry(1);
-    private final SshTerminalManagement terminals = mock(SshTerminalManagement.class);
-    private final SshTerminalStreamService service = new SshTerminalStreamService(registry, terminals);
-
-    @BeforeEach
-    void makeTheCandidateSocketOpen() {
-        when(socket.isOpen()).thenReturn(true);
-    }
 
     @Test
-    void invalidArgumentsCannotClaimCloseOrChangeAdmission() {
-        publish();
-        assertThrows(NullPointerException.class, () -> service.close(null, terminal, BUDGET));
-        assertThrows(NullPointerException.class, () -> service.close(caller, null, BUDGET));
-        assertThrows(NullPointerException.class, () -> service.close(caller, terminal, null));
-        assertThrows(IllegalArgumentException.class, () -> service.close(caller, terminal, Duration.ZERO));
-        assertThrows(IllegalArgumentException.class, () -> service.close(caller, terminal, Duration.ofNanos(-1)));
-        assertThrows(ArithmeticException.class, () -> service.close(caller, terminal, Duration.ofSeconds(Long.MAX_VALUE)));
-        verifyNoInteractions(terminals);
-        CloseHandle owner = registry.beginClose(caller, terminal).orElseThrow();
-        assertInstanceOf(CloseAttempt.class, owner.decision());
-        assertTrue(registry.completeClose(owner));
-    }
-
-    @Test
-    void foreignAndUnknownRequestsLeaveTheOwnedTerminalAlone() throws Exception {
-        Reservation original = publish();
-        service.close(UUID.randomUUID(), terminal, BUDGET);
-        service.close(caller, SshTerminalId.newId(), BUDGET);
-        assertSame(original, registry.findOwned(caller, terminal).orElseThrow());
-        verifyNoInteractions(terminals);
-    }
-
-    @Test
-    void explicitCloseCannotJoinOrReleaseHiddenCompensation() throws Exception {
-        Reservation entry = assertInstanceOf(Reservation.class, registry.reserve(caller, parent));
-        CloseHandle hidden = registry.beginOpenCompensation(entry, opened).orElseThrow();
-        service.close(caller, terminal, BUDGET);
-        verifyNoInteractions(terminals);
-        assertEquals(1, registry.size());
-        assertTrue(registry.completeClose(hidden));
-    }
-
-    @Test
-    void closeRunsOutsideRegistryLockAndReleasesOnlyAfterExecutionReturns() throws Exception {
-        Reservation original = publish();
-        doAnswer(call -> {
-            assertFalse(Thread.holdsLock(registry));
-            assertSame(original, registry.findOwned(caller, terminal).orElseThrow());
-            assertSame(Rejection.CAPACITY_EXCEEDED, registry.reserve(caller, parent));
-            Duration remaining = call.getArgument(2);
-            assertTrue(remaining.isPositive() && remaining.compareTo(BUDGET) <= 0);
-            return null;
-        }).when(terminals).close(eq(caller), eq(terminal), any(Duration.class));
-
-        service.close(caller, terminal, BUDGET);
-        service.close(caller, terminal, BUDGET);
-        verify(terminals).close(eq(caller), eq(terminal), any(Duration.class));
-        verifyNoMoreInteractions(terminals);
-        assertTrue(registry.findOwned(caller, terminal).isEmpty());
-        assertEquals(0, registry.size());
-    }
-
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void concurrentCallerObservesTheOwnersResultWithoutClosingAgain(boolean fail) throws Exception {
-        Reservation entry = publish();
-        IllegalStateException cause = new IllegalStateException("Terminal cleanup failed");
-        CountDownLatch entered = new CountDownLatch(1);
-        CountDownLatch finish = new CountDownLatch(1);
-        doAnswer(call -> {
-            entered.countDown();
-            assertTrue(finish.await(5, TimeUnit.SECONDS));
-            if (fail) {
-                throw cause;
-            }
-            return null;
-        }).when(terminals).close(eq(caller), eq(terminal), any(Duration.class));
-
-        try (ExecutorService tasks = Executors.newVirtualThreadPerTaskExecutor()) {
-            Future<Void> owner = tasks.submit(() -> {
-                service.close(caller, terminal, BUDGET);
-                return null;
-            });
-            FutureTask<Void> observation = new FutureTask<>(() -> {
-                service.close(caller, terminal, BUDGET);
-                return null;
-            });
-            try {
-                assertTrue(entered.await(3, TimeUnit.SECONDS));
-                Thread waiter = Thread.ofPlatform().start(observation);
-                // 观察者确实已在共享结果上等待，再让执行方返回。
-                awaitState(waiter, Thread.State.TIMED_WAITING);
-                assertEquals(1, registry.size());
-            } finally {
-                finish.countDown();
-            }
-            if (fail) {
-                assertSame(cause, assertThrows(ExecutionException.class, () -> owner.get(3, TimeUnit.SECONDS)).getCause());
-                ExecutionException observed = assertThrows(ExecutionException.class,
-                    () -> observation.get(3, TimeUnit.SECONDS));
-                assertSame(cause, assertInstanceOf(ExecutionException.class, observed.getCause()).getCause());
-                assertSame(entry, registry.findOwned(caller, terminal).orElseThrow());
-            } else {
-                owner.get(3, TimeUnit.SECONDS);
-                observation.get(3, TimeUnit.SECONDS);
-                assertEquals(0, registry.size());
-            }
+    void invalidAndForeignCloseRequestsCannotChangeTheOwnedStream() throws Exception {
+        try (SshTerminalStreamTestSupport f = new SshTerminalStreamTestSupport()) {
+            f.open();
+            assertThrows(NullPointerException.class, () -> f.service.close(null, f.terminal, Duration.ofSeconds(1)));
+            assertThrows(NullPointerException.class, () -> f.service.close(f.caller, null, Duration.ofSeconds(1)));
+            assertThrows(IllegalArgumentException.class, () -> f.service.close(f.caller, f.terminal, Duration.ZERO));
+            assertNull(f.service.close(UUID.randomUUID(), f.terminal, Duration.ofSeconds(1)).errorId());
+            assertNull(f.service.close(f.caller, SshTerminalId.newId(), Duration.ofSeconds(1)).errorId());
+            assertEquals(1, f.registry.size());
+            verify(f.terminals, never()).close(any(), any(), any());
         }
-        verify(terminals).close(eq(caller), eq(terminal), any(Duration.class));
     }
 
     @Test
-    void waiterTimeoutAndInterruptionLeaveOriginalAttemptInCharge() throws Exception {
-        publish();
-        CloseHandle owner = registry.beginClose(caller, terminal).orElseThrow();
-        assertThrows(TimeoutException.class, () -> service.close(caller, terminal, Duration.ofMillis(5)));
-        try {
-            Thread.currentThread().interrupt();
-            assertThrows(InterruptedException.class, () -> service.close(caller, terminal, BUDGET));
-            assertTrue(Thread.currentThread().isInterrupted());
-        } finally {
-            Thread.interrupted();
-        }
-        verifyNoInteractions(terminals);
-        assertEquals(1, registry.size());
-        assertTrue(registry.completeClose(owner));
-        assertEquals(0, registry.size());
-    }
-
-    @Test
-    void interruptedOwnerPreservesTheFlagAndCapacityUntilExplicitRetry() throws Exception {
-        Reservation entry = publish();
-        InterruptedException failure = new InterruptedException("Interrupted during cleanup");
-        doThrow(failure).doNothing().when(terminals).close(eq(caller), eq(terminal), any(Duration.class));
-        try {
-            assertSame(failure, assertThrows(InterruptedException.class, () -> service.close(caller, terminal, BUDGET)));
-            assertTrue(Thread.currentThread().isInterrupted());
-        } finally {
-            Thread.interrupted();
-        }
-        assertSame(entry, registry.findOwned(caller, terminal).orElseThrow());
-        assertSame(Rejection.CAPACITY_EXCEEDED, registry.reserve(caller, parent));
-        service.close(caller, terminal, BUDGET);
-        verify(terminals, times(2)).close(eq(caller), eq(terminal), any(Duration.class));
-        assertEquals(0, registry.size());
-    }
-
-    @Test
-    void exhaustedOwnerRecordsFailureWithoutStartingExecutionAndCanRetry() throws Exception {
-        Reservation entry = publish();
-        Duration shortBudget = Duration.ofMillis(1);
-        FutureTask<Void> delayed = new FutureTask<>(() -> {
-            service.close(caller, terminal, shortBudget);
-            return null;
-        });
-        synchronized (registry) {
-            Thread owner = Thread.ofPlatform().start(delayed);
-            // 已开始计时且尚未取得注册表锁，确保整个预算消耗在锁竞争期间。
-            awaitState(owner, Thread.State.BLOCKED);
-            TimeUnit.NANOSECONDS.sleep(shortBudget.toNanos());
-        }
-        ExecutionException observed = assertThrows(ExecutionException.class, () -> delayed.get(3, TimeUnit.SECONDS));
-        assertInstanceOf(TimeoutException.class, observed.getCause());
-        assertSame(entry, registry.findOwned(caller, terminal).orElseThrow());
-        verifyNoInteractions(terminals);
-        service.close(caller, terminal, BUDGET);
-        verify(terminals).close(eq(caller), eq(terminal), any(Duration.class));
-        assertEquals(0, registry.size());
-    }
-
-    @Test
-    void invalidBindingArgumentsDoNotCheckIdentityOrClaimACandidate() {
-        publish();
-        CallerSessionValidity sessions = mock(CallerSessionValidity.class);
-        assertThrows(NullPointerException.class, () -> service.beginAttach(null, terminal, sessions));
-        assertThrows(NullPointerException.class, () -> service.beginAttach(caller, null, sessions));
-        assertThrows(NullPointerException.class, () -> service.beginAttach(caller, terminal, null));
-        assertThrows(NullPointerException.class, () -> service.completeAttach(null, socket, sessions));
-        assertThrows(NullPointerException.class, () -> service.abortAttach(null));
-        Attachment candidate = registry.beginAttach(caller, terminal).orElseThrow();
-        assertThrows(NullPointerException.class, () -> service.completeAttach(candidate, socket, null));
-        assertTrue(service.abortAttach(candidate));
-        assertEquals(1, registry.size());
-        verifyNoInteractions(sessions, terminals);
-    }
-
-    @Test
-    void identityIsRecheckedOutsideTheRegistryLockBeforeBindingAndActivation() {
-        Reservation original = publish();
-        AtomicInteger checks = new AtomicInteger();
-        CallerSessionValidity sessions = identity -> {
-            assertFalse(Thread.holdsLock(registry));
-            assertEquals(caller, identity);
-            checks.incrementAndGet();
-            return true;
-        };
-        Attachment candidate = service.beginAttach(caller, terminal, sessions).orElseThrow();
-        assertSame(original, candidate.reservation());
-        assertEquals(1, checks.get());
-        assertTrue(service.completeAttach(candidate, socket, sessions));
-        assertEquals(2, checks.get());
-        assertEquals(1, registry.size());
-        verifyNoInteractions(terminals);
-    }
-
-    @Test
-    void inactiveCallerCannotReserveBindingAndTheOwnedFlowRemainsCounted() {
-        publish();
-        assertThrows(SecurityException.class, () -> service.beginAttach(caller, terminal, ignored -> false));
-        assertEquals(1, registry.size());
-        Attachment candidate = service.beginAttach(caller, terminal, ignored -> true).orElseThrow();
-        assertTrue(service.abortAttach(candidate));
-        verifyNoInteractions(terminals);
-    }
-
-    @Test
-    void expirationDuringHandshakePreventsActivationButDoesNotPreventAbort() {
-        publish();
-        AtomicInteger checks = new AtomicInteger();
-        CallerSessionValidity sessions = ignored -> checks.incrementAndGet() == 1;
-        Attachment candidate = service.beginAttach(caller, terminal, sessions).orElseThrow();
-        assertThrows(SecurityException.class, () -> service.completeAttach(candidate, socket, sessions));
-        assertTrue(service.abortAttach(candidate));
-        assertEquals(2, checks.get(), "Abort must not require a still-active identity");
-        assertEquals(1, registry.size());
-        Attachment retried = service.beginAttach(caller, terminal, ignored -> true).orElseThrow();
-        assertNotSame(candidate, retried);
-        verifyNoInteractions(terminals);
-    }
-
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void identityDependencyFailurePreservesItsOriginalChainAndDoesNotActivate(boolean confirming) {
-        publish();
-        Attachment candidate = confirming
-            ? service.beginAttach(caller, terminal, ignored -> true).orElseThrow() : null;
-        IllegalArgumentException cause = new IllegalArgumentException("Synthetic identity cause");
-        IllegalStateException raw = new IllegalStateException("Synthetic identity failure", cause);
-        IllegalStateException cleanup = new IllegalStateException("Synthetic identity cleanup failure");
-        raw.addSuppressed(cleanup);
-        CallerSessionValidity unavailable = ignored -> {
-            assertFalse(Thread.holdsLock(registry));
-            throw raw;
-        };
-        IllegalStateException observed = assertThrows(IllegalStateException.class, () -> {
-            if (confirming) {
-                service.completeAttach(candidate, socket, unavailable);
-            } else {
-                service.beginAttach(caller, terminal, unavailable);
-            }
-        });
-        assertSame(raw, observed);
-        assertSame(cause, observed.getCause());
-        assertArrayEquals(new Throwable[]{cleanup}, observed.getSuppressed());
-        if (confirming) {
-            assertTrue(service.abortAttach(candidate), "Failure must not have activated the candidate");
-        }
-        assertTrue(service.beginAttach(caller, terminal, ignored -> true).isPresent());
-        verifyNoInteractions(terminals);
-    }
-
-    @Test
-    void activeIdentityCannotBypassOwnershipOrAStaleBindingGeneration() {
-        publish();
-        assertTrue(service.beginAttach(UUID.randomUUID(), terminal, ignored -> true).isEmpty());
-        assertTrue(service.beginAttach(caller, SshTerminalId.newId(), ignored -> true).isEmpty());
-        Attachment first = service.beginAttach(caller, terminal, ignored -> true).orElseThrow();
-        assertTrue(service.abortAttach(first));
-        Attachment current = service.beginAttach(caller, terminal, ignored -> true).orElseThrow();
-        assertFalse(service.completeAttach(first, socket, ignored -> true));
-        assertFalse(service.abortAttach(first));
-        assertTrue(service.completeAttach(current, socket, ignored -> true));
-        assertFalse(service.completeAttach(current, socket, ignored -> true));
-        assertFalse(service.abortAttach(current));
-        assertEquals(1, registry.size());
-        verifyNoInteractions(terminals);
-    }
-
-    @Test
-    void shutdownDuringAnOutsideLockIdentityCheckPreventsActivation() throws Exception {
-        publish();
-        Attachment candidate = service.beginAttach(caller, terminal, ignored -> true).orElseThrow();
-        CountDownLatch checking = new CountDownLatch(1);
-        CountDownLatch release = new CountDownLatch(1);
-        CallerSessionValidity delayed = ignored -> {
-            assertFalse(Thread.holdsLock(registry));
-            checking.countDown();
-            try {
+    void concurrentClosersWaitForOneCleanupAndReleaseAfterExecutionReturns() throws Exception {
+        try (SshTerminalStreamTestSupport f = new SshTerminalStreamTestSupport();
+             ExecutorService callers = Executors.newVirtualThreadPerTaskExecutor()) {
+            f.open();
+            CountDownLatch entered = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            doAnswer(call -> {
+                assertTrue(Thread.currentThread().isVirtual());
+                assertFalse(Thread.holdsLock(f.registry));
+                entered.countDown();
                 assertTrue(release.await(3, TimeUnit.SECONDS));
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("Synthetic identity check interrupted", interrupted);
-            }
-            return true;
-        };
-        try (ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor()) {
-            Future<Boolean> completion = workers.submit(() -> service.completeAttach(candidate, socket, delayed));
+                return null;
+            }).when(f.terminals).close(any(), any(), any());
             try {
-                assertTrue(checking.await(3, TimeUnit.SECONDS));
-                registry.beginShutdown();
+                Future<SshTerminalStreamService.CloseResult> first = callers.submit(() ->
+                    f.service.close(f.caller, f.terminal, Duration.ofSeconds(2)));
+                assertTrue(entered.await(1, TimeUnit.SECONDS));
+                Future<SshTerminalStreamService.CloseResult> second = callers.submit(() ->
+                    f.service.close(f.caller, f.terminal, Duration.ofSeconds(2)));
+                assertEquals(1, f.registry.size());
+                assertFalse(first.isDone());
+                release.countDown();
+                assertNull(first.get(2, TimeUnit.SECONDS).errorId());
+                assertNull(second.get(2, TimeUnit.SECONDS).errorId());
+                verify(f.terminals, times(1)).close(any(), any(), any());
+                assertEquals(0, f.registry.size());
             } finally {
                 release.countDown();
             }
-            assertFalse(completion.get(3, TimeUnit.SECONDS));
         }
-        assertFalse(service.abortAttach(candidate));
-        assertEquals(1, registry.size());
-        verifyNoInteractions(terminals);
     }
 
-    private Reservation publish() {
-        Reservation entry = assertInstanceOf(Reservation.class, registry.reserve(caller, parent));
-        assertEquals(Publication.PUBLISHED, registry.publishOpened(entry, opened, BUDGET.toNanos()));
-        return entry;
+    @Test
+    void waiterTimeoutDoesNotCancelOrRepeatTheSharedCleanup() throws Exception {
+        try (SshTerminalStreamTestSupport f = new SshTerminalStreamTestSupport()) {
+            f.open();
+            CountDownLatch release = new CountDownLatch(1);
+            doAnswer(call -> {
+                assertTrue(release.await(2, TimeUnit.SECONDS));
+                return null;
+            })
+                .when(f.terminals).close(any(), any(), any());
+            try {
+                assertThrows(TimeoutException.class, () -> f.service.close(f.caller, f.terminal, Duration.ofMillis(10)));
+                assertEquals(1, f.registry.size());
+                release.countDown();
+                assertNull(f.service.close(f.caller, f.terminal, Duration.ofSeconds(1)).errorId());
+                verify(f.terminals, times(1)).close(any(), any(), any());
+            } finally {
+                release.countDown();
+            }
+        }
     }
 
-    private static void awaitState(Thread thread, Thread.State expected) {
-        await().pollInSameThread().pollInterval(Duration.ofMillis(5)).atMost(Duration.ofSeconds(3))
-            .until(() -> thread.getState() == expected);
+    @Test
+    void cleanupFailureIsRecordedOnceAndOnlyAnExplicitRetryReleasesItsSlot() throws Exception {
+        try (SshTerminalStreamTestSupport f = new SshTerminalStreamTestSupport()) {
+            f.open();
+            RuntimeException raw = new IllegalStateException("SYNTHETIC_PRIVATE_MESSAGE");
+            raw.addSuppressed(new IllegalArgumentException("SYNTHETIC_SUPPRESSED"));
+            doThrow(raw).when(f.terminals).close(any(), any(), any());
+            SshTerminalStreamService.CloseResult result = f.service.close(f.caller, f.terminal, Duration.ofSeconds(1));
+            assertNotNull(result.errorId());
+            assertEquals(1, f.registry.size());
+            for (int index = 0; index < 5; index++) f.service.check();
+            verify(f.terminals, times(1)).close(any(), any(), any());
+            verify(f.diagnostics, times(1)).recordAndGenerateErrorId(same(raw), any(), any());
+            doNothing().when(f.terminals).close(any(), any(), any());
+            assertNull(f.service.close(f.caller, f.terminal, Duration.ofSeconds(1)).errorId());
+            assertEquals(0, f.registry.size());
+        }
+    }
+
+    @Test
+    void identityCheckStaysOutsideLocksAndIsRepeatedBeforeActivation() throws Exception {
+        try (SshTerminalStreamTestSupport f = new SshTerminalStreamTestSupport()) {
+            f.open();
+            Attachment original = f.service.beginAttach(f.caller, f.terminal).orElseThrow();
+            f.active.set(false);
+            assertThrows(SecurityException.class, () -> f.service.attach(original, f.socket));
+            assertTrue(f.service.abortAttach(original));
+            assertEquals(1, f.registry.size());
+            assertThrows(SecurityException.class, () -> f.service.beginAttach(f.caller, f.terminal));
+        }
+    }
+
+    @Test
+    void failedHandshakeCannotReuseAnOldOrEqualCopiedAttachment() throws Exception {
+        try (SshTerminalStreamTestSupport f = new SshTerminalStreamTestSupport()) {
+            f.open();
+            Attachment old = f.service.beginAttach(f.caller, f.terminal).orElseThrow();
+            assertTrue(f.service.beginAttach(f.caller, f.terminal).isEmpty());
+            assertTrue(f.service.abortAttach(old));
+            Attachment current = f.service.beginAttach(f.caller, f.terminal).orElseThrow();
+            Attachment copy = new Attachment(current.reservation(), current.terminalId(), current.connectionId());
+            assertFalse(f.service.abortAttach(old));
+            assertFalse(f.service.abortAttach(copy));
+            assertFalse(f.service.attach(old, f.socket));
+            assertFalse(f.service.attach(copy, f.socket));
+            assertTrue(f.service.abortAttach(current));
+        }
+    }
+
+    @Test
+    void closeWaitInterruptionDoesNotCancelAnotherOwnersCleanup() throws Exception {
+        try (SshTerminalStreamTestSupport f = new SshTerminalStreamTestSupport()) {
+            f.open();
+            CountDownLatch release = new CountDownLatch(1);
+            doAnswer(call -> {
+                release.await(2, TimeUnit.SECONDS);
+                return null;
+            })
+                .when(f.terminals).close(any(), any(), any());
+            CompletableFuture<SshTerminalStreamService.CloseResult> original = f.stream().close(false);
+            try {
+                Thread.currentThread().interrupt();
+                assertThrows(InterruptedException.class, () -> f.service.close(f.caller, f.terminal, Duration.ofSeconds(1)));
+                assertTrue(Thread.currentThread().isInterrupted());
+                assertFalse(original.isCancelled());
+            } finally {
+                Thread.interrupted();
+                release.countDown();
+            }
+            assertNull(original.get(2, TimeUnit.SECONDS).errorId());
+        }
     }
 }

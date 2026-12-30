@@ -1,5 +1,8 @@
 # ADR-0015：交互终端传输与消费确认
 
+> WebSocket 仍是首版实时传输方案。[ADR-0018](0018-websocket-terminal-simplification.md)
+> 收拢运行与清理职责，不改变本 ADR 的传输选择，不将 WebSocket 延期。
+
 > 最终实施细则见 [ADR-0016](0016-terminal-stream-ownership-and-flow-control.md)：
 > 流所有权、首版单块输入/输出窗口、协议确认、失败补偿及关闭预算以该细则为准。
 > 本文保留传输选型与备选比较；不能把下文窗口描述解释为已支持多块滑动窗口。

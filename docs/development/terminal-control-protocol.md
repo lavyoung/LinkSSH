@@ -1,5 +1,8 @@
 # 终端流 v1 控制消息
 
+> 本 WebSocket 协议继续用于首版。运行和清理职责按
+> [ADR-0018](../adr/0018-websocket-terminal-simplification.md) 收拢，复用现有 Codec，不重写协议。
+
 本文件细化 [ADR-0016 第 4 节](../adr/0016-terminal-stream-ownership-and-flow-control.md)。
 协议版本由 WebSocket 子协议 `linkssh.terminal.v1` 协商。
 控制消息使用 UTF-8 JSON，单条完整消息上限为 4 KiB，分片累计同限。

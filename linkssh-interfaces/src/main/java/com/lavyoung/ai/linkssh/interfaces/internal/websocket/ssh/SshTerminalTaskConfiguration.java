@@ -10,7 +10,10 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import java.util.concurrent.ThreadPoolExecutor;
 
 /**
- * 装配 Spring 管理的专用检查调度器与有界虚拟线程清理执行器。
+ * 装配终端检查、读写和清理任务使用的 Spring 资源。
+ *
+ * <p>读写与清理使用独立执行器，避免阻塞 I/O 占满清理资源。
+ * 执行器只限制工作线程，不代替每条流的任务登记和实际退出确认。</p>
  *
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
  * @version 0.1.0
@@ -36,13 +39,42 @@ class SshTerminalTaskConfiguration {
     }
 
     /**
-     * 无等待队列、满额明确拒绝，阶段低于流生命周期，保留停机提交窗口。
+     * 为每条流的一个输入任务和一个输出任务提供全局工作线程上限。
+     *
+     * @param capacity 复用终端容量，不允许溢出后扩大或取消限额
+     * @return 无等待队列的专用读写执行器，由 Spring 初始化和销毁
+     * @throws ArithmeticException 两个方向的总容量超出 int 范围
      */
     @Bean
-    ThreadPoolTaskExecutor sshTerminalCleanupExecutor(
-        @Value("${linkssh.ssh.terminal.max-terminals}") int capacity) {
+    ThreadPoolTaskExecutor sshTerminalIoExecutor(@Value("${linkssh.ssh.terminal.max-terminals}") int capacity) {
+        return terminalExecutor("ssh-terminal-io-", Math.multiplyExact(capacity, 2));
+    }
+
+    /**
+     * 为清理保留独立工作线程，读写满额时仍可提交资源回收。
+     *
+     * @param capacity 复用终端容量
+     * @return 无等待队列的专用清理执行器，由 Spring 初始化和销毁
+     */
+    @Bean
+    ThreadPoolTaskExecutor sshTerminalCleanupExecutor(@Value("${linkssh.ssh.terminal.max-terminals}") int capacity) {
+        return terminalExecutor("ssh-terminal-cleanup-", capacity);
+    }
+
+    /**
+     * 共用虚拟线程、有界并发和拒绝策略，不创建额外任务管理组件。
+     *
+     * @param threadNamePrefix 表达任务职责的线程名前缀
+     * @param capacity         同时执行的任务上限
+     * @return 尚未初始化的执行器，生命周期交由 Spring 管理
+     * @throws IllegalArgumentException 容量非正
+     */
+    private static ThreadPoolTaskExecutor terminalExecutor(String threadNamePrefix, int capacity) {
+        if (capacity <= 0) {
+            throw new IllegalArgumentException("Terminal executor capacity must be positive");
+        }
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
-        executor.setThreadNamePrefix("ssh-terminal-cleanup-");
+        executor.setThreadNamePrefix(threadNamePrefix);
         executor.setVirtualThreads(true);
         executor.setCorePoolSize(0);
         executor.setMaxPoolSize(capacity);

@@ -1,7 +1,9 @@
 # LinkSSH Interfaces
 
-`linkssh-interfaces` 负责入站协议适配：校验请求格式，将传输 DTO 转换为公开应用命令，将结果转换为 HTTP 响应。REST 已实现；终端
-WebSocket、SSE 尚未实现。实时终端实施约束见 [ADR-0016](../docs/adr/0016-terminal-stream-ownership-and-flow-control.md)。
+`linkssh-interfaces` 负责入站协议适配：校验请求格式，将传输 DTO 转换为公开应用命令，将结果转换为 HTTP 响应。REST 已实现。
+首版终端继续采用 HTTP 生命周期与 WebSocket 数据传输；按
+[ADR-0018](../docs/adr/0018-websocket-terminal-simplification.md) 收拢运行与清理职责。
+终端 HTTP 生命周期与 WebSocket 数据路由共用同一流服务，真实 SSH 通道通过 Execution 公开用例操作。
 
 ## 公开边界与目录
 
@@ -20,7 +22,7 @@ internal/
 
 根包还公开 `CallerSessionValidity`，供长连接按可信会话标识重复检查有效性，
 由认证装配方提供实现。它不接收令牌、不执行首次认证或主机授权；本地实现复用
-Bootstrap 的现有会话对象，长连接调用与失效回收尚未接入。
+Bootstrap 的现有会话对象；绑定、消息与读写循环复核有效性，失效时关闭流。
 
 依赖 Host、Execution、Governance、Agent、Audit 的公开 API。Controller 不访问 Repository、数据库、SSH Client 或模型
 SDK，不承载风险规则。协议及框架类型不进入业务模块，领域实体不直接作为传输 DTO。
@@ -100,123 +102,79 @@ CRUD 基类。
 终端拒绝包括父连接不可用 404（`EXECUTION.SESSION_NOT_AVAILABLE`）、重复打开 409（`EXECUTION.TERMINAL_ALREADY_OPEN`）、容量耗尽
 503（`EXECUTION.TERMINAL_CAPACITY_EXCEEDED`）；不可用响应不泄漏其他调用者的资源。
 
-`SshTerminalStreamRegistry` 按 `operationId` 统计传输额度，按 `terminalId` 反查同一条流。
-流归属检查只决定能否访问该流。真实终端的访问权限、父连接占位、通道清理和终端额度由
-[Execution](../linkssh-execution/README.md) 管理。传输层仅通过 `SshTerminalManagement` 请求关闭终端。
+## 交互终端 WebSocket
 
-流对象通过原始 `Attachment` 保存候选连接代次，注册表在同一把锁内完成绑定预留、
-确认和失败撤销。未知、无权、已到期、已有候选、活动中或停止接入时拒绝新绑定；
-握手失败仅允许原始对象在原期限内返回 `WAITING_ATTACH`，不重置期限。
-等值复制品、旧操作及旧候选回调不能激活或撤销当前连接，活动连接不允许重新绑定。
-握手中和活动中的流复用现有显式关闭与停机清理；绑定超时只适用于等待或握手阶段。
-请求关闭不归还流额度，清理失败保留登记。该状态能力已被握手拦截组件调用，
-实际网络路由、连接及传输任务仍未接入，不代表活动连接资源已经能被完整回收。
+HTTP 打开和关闭共用 `SshTerminalStreamService`。在打开 Shell 前预留流位置，
+成功交付后允许握手；超时、身份失效或停机后晚到的终端仅供补偿清理，不能绑定。
+HTTP 响应丢失时，未绑定期限仍由后端回收。
 
-`SshTerminalStreamService` 协调流打开、发布、数据连接归属及显式关闭。包内打开入口复用
-`OpenCommand` / `OpenResult`，服务端 `OpenPolicy` 提供会话有效性检查、绑定预算和独立补偿预算。
-网络打开前预留流额度，收到 `Opened` 后复核身份与打开总预算，再进入 `WAITING_ATTACH`。
-打开未交付时的候选资源由 Execution 回收；交付后无法发布时，通过原预留取得补偿执行权，
-复用正常关闭流程。补偿失败保留终端引用、原始故障及流额度，隐藏终端仅允许内部停机流程重试。
-身份检查、用例调用和结果等待均在注册表锁外执行。绑定与握手共享从发布开始的有限预算，
-失败补偿可使用独立预算，整个操作的耗时包含必要补偿。
+数据路径为 `GET /api/ssh-terminals/{terminalId}/stream`，子协议固定
+`linkssh.terminal.v1`。路由、Handler 和生命周期随 `desktop-local` 装配。
+握手经过既有本地认证过滤器，Origin 复用明确白名单；身份来自可信 Principal，
+查询串、矩阵参数和多余子协议均拒绝。远程认证仍需独立装配。
 
-流服务的绑定入口与确认入口接收服务端提供的 `CallerSessionValidity`，在注册表锁外
-复核原可信身份，再由注册表原子处理状态。打开和绑定共用同一处有效性规则，检查
-故障保留原始异常传播；失败握手撤销不要求身份仍然有效。确认失败或抛出异常时，
-握手调用方仍须关闭候选网络连接并完成所需流收尾，活动期间仍须重复检查身份。
-组件装配及回调状态验证不能代替实际 WebSocket 的活动期间失效回收。
+运行职责如下：
 
-`SshTerminalHandshakeInterceptor` 在 `desktop-local` 下作为组件装配，使用过滤器
-提供的可信 Principal，复用 `CallerSession`、流服务和 `HttpProblems`。
-入口要求 GET、唯一 `linkssh.terminal.v1` 子协议及应用部署前缀内的终端路径，
-拒绝查询串和矩阵参数；未知、无权及已占用统一返回 404、
-`EXECUTION.TERMINAL_NOT_AVAILABLE`，文案随请求语言协商。
-原始 `Attachment` 同时保存在请求属性和候选会话属性中；升级发生异常或状态不是
-101 时撤销本次候选，终端及其流额度仍保留。成功交接后由 Handler 再次检查身份
-并确认绑定；该 Handler 尚未实现。拦截组件沿用既有认证、Origin 与 `no-store`
-过滤规则，不自行注册网络路由、不启用自动扫描。
+| 类型                          | 职责                                                 |
+|-------------------------------|------------------------------------------------------|
+| `SshTerminalStreamService`    | 固定注入依赖，编排打开、绑定、消息与关闭             |
+| `SshTerminalStream`           | 独占原始 WS、两个任务、在途数据、ACK、心跳与关闭结果 |
+| `SshTerminalStreamRegistry`   | 有界登记与查询，不复制流状态或清理任务               |
+| `SshTerminalWebSocketHandler` | 转交协议消息及原始连接回调，不执行阻塞 SSH I/O       |
+| `SshTerminalStreamLifecycle`  | 一个周期检查及有界停机，清理使用独立执行器           |
 
-显式关闭按调用者和终端校验归属，包内关闭按原始预留和服务端原因校验登记。
-两种入口共用 `closeWithinBudget`，将登记查询耗时计入同一预算，只有取得执行权
-的一方调用 Execution；其他调用方在锁外等待共享结果。等待超时不取消实际清理，
-自动超时请求不重试 `CLEANUP_FAILED`，清理失败仍保留登记和额度。
+两个任务实际启动后发送 READY。输入保留原始字节，不追加换行或解释命令；
+每条流最多一个在途输入块，整块 write 成功才发送 INPUT_WRITTEN，禁止自动重放。
+待执行 resize 合并为最新尺寸，并与已接受输入保持顺序。
 
-确认绑定时流接管原始 `WebSocketSession`，本轮关闭执行权保留同一连接引用。
-连接关闭事实由 `connectionClosed` 核验原始绑定和原始连接后，在注册表锁外通知；
-回调早于激活时撤销候选，停止接入后仍接收已有连接的关闭事实。
-统一关闭使用共享剩余预算尝试 Shell 与数据连接，一方失败仍尝试另一方，保留
-原始异常、suppressed、中断及严重错误。关闭请求返回或 `isOpen=false` 不证明回调
-已到，等待超时保留登记和额度；重试复用已确认的连接关闭事实。
-底层 `WebSocketSession.close` 不承诺可中断或满足硬截止时间，实际工作主体未退出
-时清理协调器仍保留任务位置。当前实现未包含传输任务、在途载荷或实际 Handler，
-这些资源接入后仍须纳入相同收尾条件，不能据此宣称实时终端已经完成。
+输出每次最多交付一个块。客户端消费后发送精确 OUTPUT_ACK，后端才推进
+`read(offset)`；重复 ACK 不续期，越界 ACK、错误心跳 nonce、分片和协议非法消息
+拒绝。输出副本在确认或关闭后清理，原始终端缓存仍归 Execution 管理。
 
-`SshTerminalStreamConfiguration` 在 `desktop-local` 下将注册表和流服务装配为共享 Bean，
-流容量复用 `linkssh.ssh.terminal.max-terminals`，实际终端操作注入 Execution 的
-`SshTerminalManagement`。配置装配本身不打开 SSH 连接，也不启动流检查或传输任务。
+二进制与 JSON Codec 复用现有实现及共用样本。JSON Codec 从应用 JsonMapper 派生
+不可变 reader/writer，固定重复字段、尾随内容、字段集合与字节大小校验，不修改
+共享 Mapper。协议配置独立于桌面 Profile；路由配置负责实际注册和容器消息上限。
+详见[二进制协议](../docs/development/terminal-binary-protocol.md)与
+[控制协议](../docs/development/terminal-control-protocol.md)。
 
-`SshTerminalTaskConfiguration` 在 `desktop-local` 下装配专用任务组件：
-`sshTerminalTaskScheduler` 负责轻量周期检查，使用单个平台线程；
-`sshTerminalCleanupExecutor` 使用虚拟工作线程，最大并发复用终端容量且无等待队列，
-满额时明确拒绝，不在提交线程执行阻塞清理。两者均由 Spring 初始化和销毁。
-取消 Future 不代表工作主体退出；配置只提供任务资源，周期登记与停机顺序由生命周期所有者管理。
+## 关闭与任务资源
 
-按 [ADR-0017](../docs/adr/0017-cohesive-terminal-cleanup-and-lifecycle.md) 收拢清理与生命周期：
+DELETE、断连、EOF、身份失效、超时与停机请求同一流的关闭过程。并发调用方等待
+同一份结果；调用方超时或中断不取消后台清理。读取、写入与网络关闭均不占用注册表锁。
 
-- `SshTerminalCleanupCoordinator` 独占一张有界任务表，完整私有 `FutureTask` 在提交前
-  创建和登记，复用 Spring 专用执行器。重复或满额不提交，拒绝只撤销未开始的本次任务。
-  工作主体实际退出后在锁外观察结果，失败脱敏诊断一次，观察完成才归还任务位置。
-  Future 不向外暴露取消能力，清理失败仍由流注册表保留资源额度。
-- `SshTerminalStreamLifecycle` 使用 `SmartLifecycle` 和固定延迟 `TaskScheduler`，
-  统一结果收集、绑定超时、停机封闭及共享预算排空。停机早于清理执行器；每条流最多
-  接收一次本轮停机尝试，已在运行的任务先观察。中断或超时保留登记并报告未完成。
-- `SshTerminalCleanupDiagnostics` 复用共享脱敏栈，分别记录清理、提交和全局生命周期
-  故障；不输出异常消息或终端正文。日志故障使用受控控制台兜底，不改变资源状态。
+只有 Shell 关闭、原始 WS 关闭回调、输入/输出主体退出都确认后才归还流额度。
+请求 Future 取消不能代替任务退出。一个步骤失败仍尝试其余资源；失败保留原始异常、
+登记和额度，只在显式关闭或停机时受控重试，不在周期中无限重试。
+执行器暂时拒绝提交时保留关闭请求，由后续检查重新提交。
 
-生命周期 `isAutoStartup()` 当前为 false：组件装配不启动检查，HTTP/WS 接线及
-Java/原生联合停机预算验收后再启用自动启动。显式启动后的容器关闭会执行流停机，
-运行资源仍由 Execution 独占。未发布的旧任务票据、结果位置和交接异常已移除。
+清理故障在最终边界脱敏记录一次，HTTP 仅返回安全 errorId；等待超时和清理失败
+均不返回 204。传输技术故障以安全 WS 关闭状态结束，不保证断连时仍能交付 ERROR 帧。
+关闭 Shell 保留父 SSH 连接。
 
-`SshTerminalStreamConfiguration` 同时绑定 `SshTerminalStreamProperties`。部署前缀为
-`linkssh.ssh.terminal.stream`，默认值由配置类型维护：
+复用 Spring 有界虚拟线程执行器：读写最大线程数为终端容量的两倍，清理为终端
+容量，两者无等待队列。流生命周期先停止接入、请求收尾，再销毁执行器。
+Spring 发送装饰器使用超限终止策略；容器同步发送及网络关闭不能据配置推断为
+硬截止时间，慢发送与桌面联合停止预算仍须实际验收。
 
-| 参数               | 默认值 | 职责                                             |
-|--------------------|--------|--------------------------------------------------|
-| `attach-timeout`   | `10s`  | 从发布 WAITING_ATTACH 起计算的绑定与握手共享预算 |
-| `check-interval`   | `1s`   | 生命周期检查任务的间隔，不承诺精确回收时限       |
-| `shutdown-timeout` | `5s`   | 所有流在停止阶段共用的等待预算，不按流逐个累计   |
+## 流配置
 
-Boot 启动时拒绝非正时长、无法表示为 long 纳秒的值及超过绑定预算的检查周期。
-这些参数与 HTTP 打开/关闭预算、Execution 后台清理预算分开维护。
-共享停机预算已由生命周期组件的显式停止流程消费；等待耗尽不能作为任务退出
-或资源释放的证据，自动启动及 Java 与原生进程的联合停止预算仍按 ADR-0016 后续验收。
+配置前缀为 `linkssh.ssh.terminal.stream`，默认值由配置类型维护，部署可覆盖：
 
-注册表通过 `findAttachTimeoutCandidates()` 查询到期的原始预留，返回不可变快照。
-查询不改变状态或释放额度，停止后返回空列表；后续清理仍须通过 `beginClose` 复核
-原始登记和关闭条件。关闭中与清理失败的流不会被周期扫描重复选入。
+| 属性               | 默认值 | 用途                                 |
+|--------------------|--------|--------------------------------------|
+| `attach-timeout`   | 10s    | 成功打开后等待握手绑定的共享预算     |
+| `check-interval`   | 1s     | 身份、绑定及确认期限检查周期         |
+| `shutdown-timeout` | 5s     | 流收尾与生命周期整体等待预算         |
+| `ack-timeout`      | 30s    | 单块输出等待客户端消费确认           |
+| `write-timeout`    | 5s     | 输入及尺寸操作预算                   |
+| `read-timeout`     | 1s     | 单次有限读取，兼顾心跳和 ACK 检查    |
+| `ping-interval`    | 15s    | 服务端心跳间隔                       |
+| `pong-timeout`     | 10s    | 当前心跳回应预算                     |
+| `send-timeout`     | 5s     | 串行发送等待及 Spring 装饰器发送限制 |
 
-当前 HTTP 入口直接调用终端用例，尚未接入流登记、WebSocket 绑定和未绑定超时回收。
-流服务打开入口暂时保持包级可见，需在生命周期检查和错误映射就绪后与关闭入口一起接线。
-使用当前 HTTP 入口时应显式关闭终端或由进程停止清理。
-流收尾条件见 [ADR-0016 第 3 节](../docs/adr/0016-terminal-stream-ownership-and-flow-control.md)。
-
-二进制 Codec 校验完整消息的版本、方向、位置和长度，正文复用可关闭的
-`SshTerminalData`。客户端控制 Codec 从注入的 `JsonMapper` 派生不可变
-`ObjectReader`，固定重复字段及尾随 JSON 拒绝，校验 UTF-8 字节上限、字段集合与数值格式。
-两类 Codec 均不执行 SSH 操作，也不替代流服务的连接归属、输入顺序、输出 ACK 或心跳匹配校验。
-服务端控制消息使用独立的 SshTerminalServerControl 表达，包含 Ready、
-InputWritten、Resized、Ping、End 和 Failure。类型构造不改变流状态，也不执行网络发送。
-SshTerminalServerControlCodec 从共享 Mapper 派生不可变 ObjectWriter，
-按固定字段输出紧凑 JSON，序号及位置使用十进制字符串，尺寸使用 JSON 整数。
-收发两端通过 SshTerminalControlProtocol 共用控制消息字节上限与 UTF-8 校验。
-`SshTerminalProtocolConfiguration` 将两个 JSON Codec 注册为单例 Bean，
-共用 Spring Boot 提供或部署方明确替换的 `JsonMapper`。协议配置不依赖本地桌面
-Profile，不创建 SSH 连接、流任务或 WebSocket 路由。
-Failure 仅编码受控 FailureCode 和可选 errorId，技术故障必须携带诊断关联标识。
-字段非空检查不证明诊断已记录，消息构造和编码也不承担原始异常记录及实际连接关闭。
-规范 UUID 解析统一通过 `internal.protocol.UuidText`，认证入口保留大小写兼容，
-心跳入口额外要求小写文本。协议样本见[二进制消息](../docs/development/terminal-binary-protocol.md)
-与[控制消息](../docs/development/terminal-control-protocol.md)。
+装配时校验非空、正数、纳秒范围和时间关系。发送预算受容器 int 毫秒范围限制。
+流容量复用 `linkssh.ssh.terminal.max-terminals`，HTTP 调用方等待预算继续来自
+`SshTimeoutProperties`，业务模块不读取这些传输配置。
 
 ## 验证
 
@@ -228,5 +186,6 @@ mvn -pl linkssh-bootstrap -am test
 ```
 
 Interfaces 测试覆盖组件与 MVC 协议；Bootstrap 测试覆盖真实 Boot JSON、本地过滤器及 HTTP 装配。使用业务门面替身的协议测试不能替代真实
-SSH、系统密钥链和页面验收。进度与验收证据见[项目规划](../PROJECT_PLAN.md)
+SSH、系统密钥链和页面验收。真实 WS/MINA 回环覆盖实际认证过滤器及合成回显，不执行 OS 命令。
+进度与验收证据见[项目规划](../PROJECT_PLAN.md)
 和 [SSH 连接验收](../docs/development/ssh-connection-acceptance.md)。

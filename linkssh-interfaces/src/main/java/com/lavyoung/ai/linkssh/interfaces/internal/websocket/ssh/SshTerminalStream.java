@@ -1,663 +1,664 @@
 package com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh;
 
+import com.lavyoung.ai.linkssh.execution.SshTerminalData;
 import com.lavyoung.ai.linkssh.execution.SshTerminalId;
-import com.lavyoung.ai.linkssh.execution.SshTerminalManagement;
+import com.lavyoung.ai.linkssh.execution.SshTerminalManagement.*;
+import com.lavyoung.ai.linkssh.execution.SshTerminalSize;
 import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStreamRegistry.Reservation;
+import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStreamService.CloseResult;
 import org.jspecify.annotations.Nullable;
-import org.springframework.web.socket.CloseStatus;
-import org.springframework.web.socket.WebSocketSession;
+import org.springframework.web.socket.*;
+import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator;
 
 import java.io.IOException;
-import java.util.Objects;
-import java.util.Optional;
-import java.util.UUID;
+import java.time.Duration;
+import java.util.*;
 import java.util.concurrent.*;
-
-import static com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStreamState.*;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * 管理一次终端数据流的打开、绑定期限和关闭协调。
+ * 独占一条终端流的连接、两个实际循环、在途字节与本轮关闭结果。
  *
- * <p>流状态由注册表在同一把锁内访问。
- * 等待和通知在锁外进行。
- * 实际 SSH 通道由 Execution 持有。</p>
+ * <p>短状态转换使用本对象监视器；SSH、网络发送和执行器提交均在锁外。
+ * Future 取消不代表主体退出。终端输出只有消费 ACK 后才推进 read(offset)。</p>
  *
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
  * @version 0.1.0
  */
 final class SshTerminalStream {
-
     /**
-     * 本次打开操作持有的原始预留。
+     * 协议控制消息的突发额度，不与终端正文块大小混用。
      */
+    private static final int CONTROL_BURST = 100;
+    private static final long CONTROL_TOKEN_NANOS = TimeUnit.SECONDS.toNanos(1) / CONTROL_BURST;
+    /**
+     * Spring 发送装饰器的字节上限，超限终止，不丢弃。
+     */
+    private static final int SEND_BUFFER_BYTES = 64 * 1024;
+    private final SshTerminalStreamService owner;
     private final Reservation reservation;
     /**
-     * 当前终端流的生命周期状态。
+     * 两个方向共用同一串行发送入口；READY 完成后才释放输入循环。
      */
-    private SshTerminalStreamState state = OPENING;
+    private final ReentrantLock sending = new ReentrantLock();
+    private final CountDownLatch tasksStarted = new CountDownLatch(2);
+    private final CountDownLatch readySent = new CountDownLatch(1);
+    private @Nullable Opened opened;
+    private @Nullable Attachment attachment;
+    private @Nullable WebSocketSession rawSocket;
+    private @Nullable WebSocketSession socket;
+    private @Nullable Task inputTask;
+    private @Nullable Task outputTask;
     /**
-     * Execution 成功打开后分配的终端标识。
+     * 一个在途输入块和一个可合并尺寸；序号保留已接受操作的先后关系。
      */
-    private SshTerminalId terminalId;
+    private SshTerminalBinaryCodec.@Nullable Frame pendingInput;
+    private @Nullable SshTerminalSize pendingSize;
+    private long inputOrder;
+    private long sizeOrder;
+    private long operationOrder;
+    private long acceptedInput;
+    private boolean inputBusy;
+    private long inputReceivedAt;
     /**
-     * 进入等待绑定状态时的单调时钟读数。
+     * 已消费位置与当前输出末位置分开保存，收到 ACK 前不推进下一次 read。
      */
-    private long attachStartedNanos;
+    private long confirmedOutput;
+    private long outputEnd;
+    private long outputStartedAt;
+    private boolean outputPending;
+    private long openedAt;
+    private long lastPingAt;
+    private long pongStartedAt;
+    private @Nullable UUID pendingPong;
     /**
-     * 等待绑定与握手共享的纳秒预算。
+     * published 区分客户端可见的终端和仅等待补偿的晚到终端。
      */
-    private long attachTimeoutNanos;
+    private boolean accepting;
+    private boolean openFinished;
+    private boolean published;
+    private boolean networkClosed;
+    private boolean closing;
+    private boolean cleanupSubmitted;
+    private boolean submissionRejectionRecorded;
+    private boolean closed;
     /**
-     * 本轮数据流关闭的执行权及共享结果。
-     * 首次有效关闭请求到达之前为空。
+     * 清理失败保留原始证据和登记；显式关闭或停机才能开始新一轮。
      */
-    private CloseAttempt closeAttempt;
-    /**
-     * 当前候选或活动连接的原始绑定对象，只在注册表锁内访问。
-     */
-    private Attachment attachment;
-    /**
-     * 当前流持有的数据连接及关闭事实，尚未激活时为空。
-     */
-    private @Nullable Connection connection;
-    /**
-     * 尚未解决的清理故障。
-     *
-     * <p>保留原始异常及关联故障，供内部诊断和后续清理使用。
-     * 禁止直接写入普通日志或对外响应。</p>
-     */
-    private Throwable cleanupFailure;
-    /**
-     * 当前终端是否仅供内部补偿清理。
-     *
-     * <p>尚未发布的终端不得参与客户端绑定，
-     * 即使后续发生清理重试，也不能恢复为可交互终端。</p>
-     */
-    private boolean cleanupOnly;
+    private @Nullable Throwable cleanupFailure;
+    private boolean failureRecorded;
+    private int controlTokens = CONTROL_BURST;
+    private long controlRefilledAt;
+    private @Nullable CompletableFuture<CloseResult> closeResult;
+    private CloseStatus closeStatus = CloseStatus.NORMAL;
 
-    /**
-     * 根据打开预留创建终端流。
-     *
-     * @param reservation 注册表分配的原始预留
-     * @throws NullPointerException 当预留为空时抛出
-     */
-    SshTerminalStream(Reservation reservation) {
-        this.reservation = Objects.requireNonNull(reservation, "Stream reservation must not be null");
+    SshTerminalStream(SshTerminalStreamService owner, Reservation reservation) {
+        this.owner = Objects.requireNonNull(owner, "Stream owner must not be null");
+        this.reservation = Objects.requireNonNull(reservation, "Reservation must not be null");
     }
 
-    /**
-     * 返回本次打开持有的原始预留。
-     *
-     * @return 不可变的打开预留
-     */
     Reservation reservation() {
         return reservation;
     }
 
-    /**
-     * 返回当前生命周期状态。
-     *
-     * @return 当前流状态
-     */
-    SshTerminalStreamState state() {
-        return state;
+    synchronized boolean ownedBy(UUID caller, SshTerminalId terminal) {
+        return published && opened != null && !closed && reservation.callerSessionId().equals(caller)
+            && opened.terminalId().equals(terminal);
     }
 
-    /**
-     * 返回已经登记的实际终端标识。
-     *
-     * @return 已登记的终端标识，尚未打开时为空
-     */
-    Optional<SshTerminalId> terminalId() {
-        return Optional.ofNullable(terminalId);
-    }
-
-    /**
-     * 判断当前终端是否仅供内部补偿清理。
-     *
-     * @return 仅允许内部清理时返回 true
-     */
-    boolean cleanupOnly() {
-        return cleanupOnly;
-    }
-
-    /**
-     * 接收实际终端打开结果并进入等待绑定状态。
-     *
-     * @param opened       Execution 返回的成功打开结果
-     * @param nowNanos     当前单调时钟读数
-     * @param timeoutNanos 等待绑定与握手共享的正数纳秒预算
-     * @throws NullPointerException     当打开结果为空时抛出
-     * @throws IllegalArgumentException 当父连接不匹配或预算非法时抛出
-     * @throws IllegalStateException    当流已离开打开状态时抛出
-     */
-    void markOpened(SshTerminalManagement.Opened opened, long nowNanos, long timeoutNanos) {
-        requireOpeningResult(opened);
-
-        if (timeoutNanos <= 0) {
-            throw new IllegalArgumentException("Attach timeout must be positive");
+    boolean publish(Opened result, boolean visible) {
+        boolean publish;
+        synchronized (this) {
+            if (!reservation.sessionId().equals(result.sessionId()) || opened != null) {
+                throw new IllegalStateException("Invalid terminal publication");
+            }
+            opened = result;
+            openFinished = true;
+            openedAt = System.nanoTime();
+            published = visible && !closing;
+            publish = published;
         }
-
-        this.terminalId = opened.terminalId();
-        this.attachStartedNanos = nowNanos;
-        this.attachTimeoutNanos = timeoutNanos;
-        this.state = WAITING_ATTACH;
+        if (!publish) submitCleanup();
+        return publish;
     }
 
-    /**
-     * 接收无法发布的终端并直接进入补偿清理。
-     *
-     * <p>注册表须在同一把锁内提前核对原始预留，
-     * 并确认终端标识未被其他流占用。
-     * 补偿终端不进入等待绑定阶段。</p>
-     *
-     * @param opened 本次操作已经取得但未发布的终端
-     * @return 首轮补偿清理的独占执行权
-     * @throws NullPointerException     当打开结果为空时抛出
-     * @throws IllegalStateException    当流已离开打开阶段时抛出
-     * @throws IllegalArgumentException 当父连接不匹配时抛出
-     */
-    CloseAttempt beginOpenCompensation(SshTerminalManagement.Opened opened) {
-        requireOpeningResult(opened);
-
-        terminalId = opened.terminalId();
-        cleanupOnly = true;
-
-        return startClose(CloseReason.OPEN_COMPENSATION);
+    synchronized void hide() {
+        published = false;
     }
 
-    /**
-     * 校验终端打开结果是否属于当前打开操作。
-     *
-     * <p>正常发布和补偿清理共享该校验。
-     * 校验完成前不得修改当前流状态。</p>
-     *
-     * @param opened Execution 返回的终端打开结果
-     * @throws NullPointerException     当打开结果为空时抛出
-     * @throws IllegalStateException    当流已离开打开状态时抛出
-     * @throws IllegalArgumentException 当父连接不匹配时抛出
-     */
-    private void requireOpeningResult(SshTerminalManagement.Opened opened) {
-        Objects.requireNonNull(opened, "Opened terminal must not be null");
-        if (state != OPENING) {
-            throw new IllegalStateException("Terminal stream is not opening");
+    void openFailed() {
+        CompletableFuture<CloseResult> result;
+        synchronized (this) {
+            openFinished = true;
+            closed = true;
+            result = closeResult;
         }
-        if (!reservation.sessionId().equals(opened.sessionId())) {
-            throw new IllegalArgumentException("SSH session id does not match reservation");
-        }
+        owner.getRegistry().remove(this);
+        if (result != null) result.complete(new CloseResult(null));
     }
 
-    /**
-     * 判断等待绑定或握手是否已经超时。
-     *
-     * @param nowNanos 与打开登记使用同一来源的单调时钟读数
-     * @return 处于待绑定或握手阶段且预算已经耗尽时返回 true
-     */
-    boolean isAttachExpired(long nowNanos) {
-        return (state == WAITING_ATTACH || state == ATTACHING) && nowNanos - attachStartedNanos >= attachTimeoutNanos;
-    }
-
-    /**
-     * 为唯一候选连接取得绑定资格，不重置原绑定期限。
-     *
-     * <p>认证、来源及协议检查由握手入口完成；本方法只检查流状态。
-     * 返回对象仅在服务端传递，不作为客户端认证凭证。</p>
-     *
-     * @param nowNanos 当前单调时钟读数
-     * @return 本次独占绑定，当前不可绑定时为空
-     */
-    Optional<Attachment> beginAttach(long nowNanos) {
-        if (state != WAITING_ATTACH || cleanupOnly || isAttachExpired(nowNanos)) {
-            return Optional.empty();
-        }
-        attachment = new Attachment(reservation, terminalId, UUID.randomUUID());
-        state = ATTACHING;
+    synchronized Optional<Attachment> beginAttach() {
+        if (!published || closing || closed || opened == null || attachment != null
+            || System.nanoTime() - openedAt >= properties().attachTimeout().toNanos()) return Optional.empty();
+        attachment = new Attachment(reservation, opened.terminalId(), UUID.randomUUID());
         return Optional.of(attachment);
     }
 
-    /**
-     * 握手成功并再次验证身份后，接管连接并进入活动状态。
-     *
-     * @param candidate 服务端保存的原始绑定对象
-     * @param session 本次握手成功的原始 WebSocket 连接
-     * @param nowNanos  当前单调时钟读数
-     * @return 本次首次激活成功时返回 true，迟到、重复或到期时返回 false
-     * @throws NullPointerException 绑定对象或连接为空
-     */
-    boolean completeAttach(Attachment candidate, WebSocketSession session, long nowNanos) {
-        Objects.requireNonNull(session, "WebSocket session must not be null");
-        if (!isCurrentAttachment(candidate) || isAttachExpired(nowNanos)) {
-            return false;
-        }
-
-        connection = new Connection(session);
-        state = ACTIVE;
-        return true;
-    }
-
-    /**
-     * 在注册表锁内核验连接关闭回调的归属。
-     *
-     * <p>连接在激活前关闭时撤销候选，阻止迟到激活。
-     * 已经激活时返回对应连接，由流服务在锁外提交关闭事实。</p>
-     *
-     * @param candidate 关闭回调关联的原始绑定对象
-     * @param session   发出关闭回调的原始 WebSocket 连接
-     * @param nowNanos  当前单调时钟读数
-     * @return 当前流持有的对应连接，不属于当前连接时为空
-     * @throws NullPointerException 绑定对象或连接为空
-     */
-    Optional<Connection> connectionClosed(Attachment candidate, WebSocketSession session, long nowNanos) {
-        Objects.requireNonNull(candidate, "Terminal attachment must not be null");
-        Objects.requireNonNull(session, "WebSocket session must not be null");
-        if (attachment != candidate) {
-            return Optional.empty();
-        }
-        if (connection == null) {
-            abortAttach(candidate, nowNanos);
-            return Optional.empty();
-        }
-        return connection.owns(session) ? Optional.of(connection) : Optional.empty();
-    }
-
-    /**
-     * 握手失败时仅撤销本候选绑定，原有截止时间不变。
-     *
-     * <p>已经到期的绑定保留原状态，交由超时关闭流程处理。
-     * 活动连接不能通过此方法回到等待绑定状态。</p>
-     *
-     * @param candidate 服务端保存的原始绑定对象
-     * @param nowNanos  当前单调时钟读数
-     * @return 本次撤销成功时返回 true，失效或已离开握手阶段时返回 false
-     * @throws NullPointerException 绑定对象为空
-     */
-    boolean abortAttach(Attachment candidate, long nowNanos) {
-        if (!isCurrentAttachment(candidate) || isAttachExpired(nowNanos)) {
-            return false;
-        }
+    synchronized boolean abortAttach(Attachment candidate) {
+        if (attachment != candidate || rawSocket != null || closing) return false;
         attachment = null;
-        state = WAITING_ATTACH;
         return true;
     }
 
-    /**
-     * 在注册表锁内校验握手代次，等值复制品不能取得原对象的权限。
-     *
-     * @param candidate 待核验的原始绑定对象
-     * @return 仍由该原始对象独占握手阶段时返回 true
-     * @throws NullPointerException 绑定对象为空
-     */
-    private boolean isCurrentAttachment(Attachment candidate) {
-        Objects.requireNonNull(candidate, "Terminal attachment must not be null");
-        return state == ATTACHING && attachment == candidate;
-    }
-
-    /**
-     * 在注册表锁内决定首次关闭、等待或受控重试。
-     *
-     * <p>首次有效请求取得执行权，关闭期间的其他请求共享本轮结果。
-     * 清理失败后仅允许显式关闭或应用停机发起新一轮清理。</p>
-     *
-     * @param reason   本次关闭请求的来源，停机资格由注册表校验
-     * @param nowNanos 持锁后取得的单调时钟读数
-     * @return 新一轮执行权、已有轮次的等待入口，或条件不满足时的空结果
-     * @throws NullPointerException 当关闭原因为空时抛出
-     */
-    Optional<CloseDecision> beginClose(CloseReason reason, long nowNanos) {
-        Objects.requireNonNull(reason, "Stream close reason must not be null");
-
-        // 第一部分保证首次补偿必须通过 beginOpenCompensation() 取得真实打开结果。
-        // 第二部分限制未发布终端的后续清理来源。本次选择只允许停机流程重试，因为客户端从未取得该终端的可用登记。
-        if (reason == CloseReason.OPEN_COMPENSATION || (cleanupOnly && reason != CloseReason.SHUTDOWN)) {
-            return Optional.empty();
+    boolean attach(Attachment candidate, WebSocketSession session) {
+        if (!session.isOpen()) return false;
+        synchronized (this) {
+            if (attachment != candidate || rawSocket != null || closing || closed
+                || System.nanoTime() - openedAt >= properties().attachTimeout().toNanos()) return false;
+            rawSocket = session;
+            session.setTextMessageSizeLimit(SshTerminalControlProtocol.MAX_MESSAGE_BYTES);
+            session.setBinaryMessageSizeLimit(SshTerminalBinaryCodec.MAX_MESSAGE_BYTES);
+            socket = new ConcurrentWebSocketSessionDecorator(session,
+                Math.toIntExact(properties().sendTimeout().toMillis()), SEND_BUFFER_BYTES,
+                ConcurrentWebSocketSessionDecorator.OverflowStrategy.TERMINATE);
+            lastPingAt = System.nanoTime();
+            controlRefilledAt = lastPingAt;
+            inputTask = new Task(this::inputLoop);
+            outputTask = new Task(this::outputLoop);
         }
-
-        switch (state) {
-            case CLOSING -> {
-                return Optional.of(closeAttempt.waiter());
-            }
-            case WAITING_ATTACH, ATTACHING, ACTIVE -> {
-                if (reason == CloseReason.ATTACH_TIMEOUT && !isAttachExpired(nowNanos)) {
-                    return Optional.empty();
-                }
-            }
-            case CLEANUP_FAILED -> {
-                if (reason != CloseReason.EXPLICIT && reason != CloseReason.SHUTDOWN) {
-                    return Optional.empty();
-                }
-                if (!closeAttempt.failurePublished()) {
-                    return Optional.of(closeAttempt.waiter());
-                }
-            }
-            default -> {
-                return Optional.empty();
-            }
-        }
-
-        return Optional.of(startClose(reason));
-    }
-
-    /**
-     * 为已经取得关闭资格的请求创建独立执行权。
-     *
-     * <p>调用方负责校验当前状态及触发条件。
-     * 每轮关闭均使用独立的共享结果。</p>
-     *
-     * @param reason 本轮首次关闭原因
-     * @return 本轮独占的关闭执行权
-     */
-    private CloseAttempt startClose(CloseReason reason) {
-        closeAttempt = new CloseAttempt(reason, connection);
-        state = CLOSING;
-
-        return closeAttempt;
-    }
-
-    /**
-     * 返回最近一次尚未解决的清理故障。
-     *
-     * @return 原始清理故障，不存在时返回空
-     */
-    Optional<Throwable> cleanupFailure() {
-        return Optional.ofNullable(cleanupFailure);
-    }
-
-    /**
-     * 在注册表锁内确认本轮全部清理已经完成。
-     *
-     * @param attempt 执行方取得的本轮关闭对象
-     * @return 本次成功转入 CLOSED 时返回 true，过期或重复回调返回 false
-     * @throws NullPointerException 当执行权为空时抛出
-     */
-    boolean markClosed(CloseAttempt attempt) {
-        if (!isCurrentClose(attempt)) {
+        try {
+            submit(inputTask);
+            submit(outputTask);
+            return true;
+        } catch (RuntimeException | Error failure) {
+            failed(failure);
             return false;
         }
-        cleanupFailure = null;
-        state = CLOSED;
-        return true;
     }
 
-    /**
-     * 确认本轮清理执行已经结束，但仍有资源未确认释放。
-     *
-     * <p>保留原始故障和终端登记，等待后续受控清理。</p>
-     *
-     * @param attempt 执行方取得的本轮关闭对象
-     * @param failure 原始清理故障
-     * @return 本次成功转入 CLEANUP_FAILED 时返回 true，过期或重复回调返回 false
-     * @throws NullPointerException 当执行权或故障为空时抛出
-     */
-    boolean markCleanupFailed(CloseAttempt attempt, Throwable failure) {
-        Objects.requireNonNull(failure, "Close failure must not be null");
-        if (!isCurrentClose(attempt)) {
-            return false;
+    private void submit(Task task) {
+        synchronized (this) {
+            if (closing) {
+                task.exited.countDown();
+                return;
+            }
+            task.submitted = true;
         }
+        try {
+            owner.getIoExecutor().execute(task);
+        } catch (RuntimeException | Error failure) {
+            synchronized (this) {
+                if (!task.entered) task.exited.countDown();
+            }
+            throw failure;
+        }
+    }
 
-        cleanupFailure = failure;
-        state = CLEANUP_FAILED;
+    synchronized boolean owns(Attachment candidate, WebSocketSession session) {
+        return attachment == candidate && rawSocket == session && !closed;
+    }
 
-        return true;
+    void connectionClosed(Attachment candidate, WebSocketSession session) {
+        synchronized (this) {
+            if (attachment != candidate) return;
+            if (rawSocket == null) {
+                abortAttach(candidate);
+                return;
+            }
+            if (rawSocket != session) return;
+            networkClosed = true;
+            notifyAll();
+        }
+        close(false);
     }
 
     /**
-     * 判断当前执行方是否仍持有本轮关闭执行权。
-     *
-     * @param attempt 待校验的关闭执行权
-     * @return 仍处于关闭阶段且执行权属于本轮时返回 true
-     * @throws NullPointerException 当执行权为空时抛出
+     * 成功登记后接管正文；任何拒绝都关闭尚未交给输入任务的数据副本。
      */
-    private boolean isCurrentClose(CloseAttempt attempt) {
-        Objects.requireNonNull(attempt, "Close attempt must not be null");
+    void input(SshTerminalBinaryCodec.Frame frame) {
+        boolean accepted = false;
+        try {
+            synchronized (this) {
+                requireRunning();
+                if (!accepting || inputBusy || acceptedInput == Long.MAX_VALUE
+                    || frame.position() != acceptedInput + 1)
+                    throw new IllegalArgumentException("Invalid terminal input sequence");
+                inputOrder = Math.incrementExact(operationOrder);
+                operationOrder = inputOrder;
+                acceptedInput = frame.position();
+                inputReceivedAt = System.nanoTime();
+                inputBusy = true;
+                pendingInput = frame;
+                accepted = true;
+                notifyAll();
+            }
+        } finally {
+            if (!accepted) frame.close();
+        }
+    }
 
-        return state == CLOSING && closeAttempt == attempt;
+    synchronized void control(SshTerminalClientControl message) {
+        requireRunning();
+        if (!accepting) throw new IllegalArgumentException("Terminal is not ready");
+        long now = System.nanoTime();
+        long refill = (now - controlRefilledAt) / CONTROL_TOKEN_NANOS;
+        if (refill > 0) {
+            controlTokens = (int) Math.min(CONTROL_BURST, controlTokens + refill);
+            controlRefilledAt = controlTokens == CONTROL_BURST ? now
+                : controlRefilledAt + refill * CONTROL_TOKEN_NANOS;
+        }
+        if (controlTokens == 0) throw new IllegalArgumentException("Terminal control rate exceeded");
+        controlTokens--;
+        switch (message) {
+            case SshTerminalClientControl.OutputAck ack -> {
+                if (outputPending && now - outputStartedAt >= properties().ackTimeout().toNanos()) {
+                    throw new IllegalArgumentException("Output acknowledgement expired");
+                }
+                if (ack.nextOffset() == confirmedOutput) return;
+                if (!outputPending || ack.nextOffset() != outputEnd)
+                    throw new IllegalArgumentException("Invalid output acknowledgement");
+                confirmedOutput = ack.nextOffset();
+                outputPending = false;
+            }
+            case SshTerminalClientControl.Resize resize -> {
+                if (pendingSize == null) {
+                    sizeOrder = Math.incrementExact(operationOrder);
+                    operationOrder = sizeOrder;
+                }
+                pendingSize = resize.size();
+            }
+            case SshTerminalClientControl.Pong pong -> {
+                if (!pong.nonce().equals(pendingPong)
+                    || now - pongStartedAt >= properties().pongTimeout().toNanos())
+                    throw new IllegalArgumentException("Invalid terminal heartbeat");
+                pendingPong = null;
+            }
+        }
+        notifyAll();
+    }
+
+    private Void inputLoop() throws Exception {
+        if (!readySent.await(properties().attachTimeout().toNanos(), TimeUnit.NANOSECONDS)) {
+            throw new TimeoutException("Terminal READY has not completed");
+        }
+        while (true) {
+            SshTerminalBinaryCodec.Frame input;
+            SshTerminalSize size;
+            long receivedAt;
+            synchronized (this) {
+                while (!closing && pendingInput == null && pendingSize == null) wait();
+                requireRunning();
+                boolean takeInput = pendingInput != null && (pendingSize == null || inputOrder < sizeOrder);
+                input = takeInput ? pendingInput : null;
+                size = takeInput ? null : pendingSize;
+                receivedAt = inputReceivedAt;
+                if (takeInput) pendingInput = null;
+                else pendingSize = null;
+            }
+            if (input != null) {
+                try (input) {
+                    owner.requireActive(reservation.callerSessionId());
+                    long remaining = properties().writeTimeout().toNanos() - (System.nanoTime() - receivedAt);
+                    if (remaining <= 0) throw new TimeoutException("Terminal input budget exhausted");
+                    WriteResult result = owner.getTerminals().write(reservation.callerSessionId(), terminal(),
+                        input.data(), Duration.ofNanos(remaining));
+                    synchronized (this) {
+                        requireRunning();
+                    }
+                    if (result != WriteResult.WRITTEN) throw new IllegalStateException("Terminal input was rejected");
+                    synchronized (this) {
+                        inputBusy = false;
+                    }
+                    send(new SshTerminalServerControl.InputWritten(input.position()));
+                }
+            } else {
+                owner.requireActive(reservation.callerSessionId());
+                ResizeResult result = owner.getTerminals().resize(reservation.callerSessionId(), terminal(),
+                    Objects.requireNonNull(size), properties().writeTimeout());
+                synchronized (this) {
+                    requireRunning();
+                }
+                if (result != ResizeResult.RESIZED) throw new IllegalStateException("Terminal resize was rejected");
+                send(new SshTerminalServerControl.Resized(size));
+            }
+        }
+    }
+
+    private Void outputLoop() throws Exception {
+        if (!tasksStarted.await(properties().attachTimeout().toNanos(), TimeUnit.NANOSECONDS)) {
+            throw new TimeoutException("Terminal tasks have not started");
+        }
+        synchronized (this) {
+            requireRunning();
+            accepting = true;
+        }
+        send(new SshTerminalServerControl.Ready(Objects.requireNonNull(attachment).connectionId()));
+        readySent.countDown();
+        while (true) {
+            owner.requireActive(reservation.callerSessionId());
+            heartbeat();
+            long offset;
+            synchronized (this) {
+                requireRunning();
+                offset = confirmedOutput;
+            }
+            ReadResult result = owner.getTerminals().read(reservation.callerSessionId(), terminal(), offset,
+                SshTerminalData.MAX_BYTES, properties().readTimeout());
+            if (!(result instanceof Output)) {
+                synchronized (this) {
+                    requireRunning();
+                }
+            }
+            if (result instanceof Output output) {
+                try (output) {
+                    synchronized (this) {
+                        requireRunning();
+                        if (output.offset() != confirmedOutput)
+                            throw new IllegalStateException("Non-contiguous terminal output");
+                        outputEnd = output.nextOffset();
+                        outputStartedAt = System.nanoTime();
+                        outputPending = true;
+                    }
+                    byte[] bytes = SshTerminalBinaryCodec.encode(SshTerminalBinaryCodec.Kind.OUTPUT,
+                        output.offset(), output.data());
+                    try {
+                        send(new BinaryMessage(bytes));
+                    } finally {
+                        Arrays.fill(bytes, (byte) 0);
+                    }
+                    while (true) {
+                        heartbeat();
+                        synchronized (this) {
+                            requireRunning();
+                            if (!outputPending) break;
+                            long remaining = properties().ackTimeout().toNanos() - (System.nanoTime() - outputStartedAt);
+                            if (remaining <= 0) throw new TimeoutException("Terminal output acknowledgement timed out");
+                            TimeUnit.NANOSECONDS.timedWait(this, Math.min(remaining, properties().readTimeout().toNanos()));
+                        }
+                    }
+                }
+            } else if (result == ReadState.END_OF_STREAM) {
+                synchronized (this) {
+                    accepting = false;
+                }
+                send(new SshTerminalServerControl.End(offset));
+                close(false);
+                return null;
+            } else if (result != ReadState.IDLE) {
+                throw new IllegalStateException("Terminal output is unavailable");
+            }
+        }
+    }
+
+    private void heartbeat() throws Exception {
+        UUID nonce = null;
+        synchronized (this) {
+            requireRunning();
+            long now = System.nanoTime();
+            if (pendingPong != null && now - pongStartedAt >= properties().pongTimeout().toNanos()) {
+                throw new TimeoutException("Terminal heartbeat expired");
+            }
+            if (pendingPong == null && now - lastPingAt >= properties().pingInterval().toNanos()) {
+                nonce = UUID.randomUUID();
+                pendingPong = nonce;
+                pongStartedAt = now;
+                lastPingAt = now;
+            }
+        }
+        if (nonce != null) send(new SshTerminalServerControl.Ping(nonce));
+    }
+
+    private void send(SshTerminalServerControl control) throws Exception {
+        send(new TextMessage(owner.getServerCodec().encode(control)));
+    }
+
+    private void send(WebSocketMessage<?> message) throws Exception {
+        if (!sending.tryLock(properties().sendTimeout().toNanos(), TimeUnit.NANOSECONDS)) {
+            throw new TimeoutException("Terminal send is busy");
+        }
+        try {
+            synchronized (this) {
+                requireRunning();
+            }
+            Objects.requireNonNull(socket).sendMessage(message);
+        } finally {
+            sending.unlock();
+        }
+    }
+
+    void check() {
+        boolean expire;
+        synchronized (this) {
+            if (closed || cleanupFailure != null) return;
+            long now = System.nanoTime();
+            expire = opened != null && rawSocket == null && now - openedAt >= properties().attachTimeout().toNanos()
+                || outputPending && now - outputStartedAt >= properties().ackTimeout().toNanos()
+                || pendingPong != null && now - pongStartedAt >= properties().pongTimeout().toNanos();
+        }
+        if (expire || !owner.getSessions().isActive(reservation.callerSessionId())) {
+            synchronized (this) {
+                closeStatus = CloseStatus.POLICY_VIOLATION;
+            }
+            close(false);
+        }
+        submitCleanup();
+    }
+
+    void failed(Throwable failure) {
+        boolean record;
+        synchronized (this) {
+            record = !failureRecorded;
+            failureRecorded = true;
+            closeStatus = failure instanceof IllegalArgumentException || failure instanceof SecurityException
+                ? CloseStatus.POLICY_VIOLATION : CloseStatus.SERVER_ERROR;
+        }
+        try {
+            if (record) owner.getDiagnostics().recordTransferFailure(failure, reservation);
+        } finally {
+            close(false);
+        }
+    }
+
+    CompletableFuture<CloseResult> close(boolean retry) {
+        CompletableFuture<CloseResult> result;
+        synchronized (this) {
+            if (closeResult != null && (!closeResult.isDone() || closed || !retry)) return closeResult;
+            closing = true;
+            accepting = false;
+            cleanupFailure = null;
+            cleanupSubmitted = false;
+            closeResult = new CompletableFuture<>();
+            result = closeResult;
+            notifyAll();
+        }
+        submitCleanup();
+        return result;
+    }
+
+    private void submitCleanup() {
+        synchronized (this) {
+            if (!closing || closed || !openFinished || cleanupSubmitted || cleanupFailure != null) return;
+            cleanupSubmitted = true;
+        }
+        try {
+            owner.getCleanupExecutor().execute(this::cleanup);
+        } catch (RejectedExecutionException rejected) {
+            boolean record;
+            synchronized (this) {
+                cleanupSubmitted = false;
+                record = !submissionRejectionRecorded;
+                submissionRejectionRecorded = true;
+            }
+            if (record) owner.getDiagnostics().recordCheckFailure(rejected, reservation, CloseReason.EXPLICIT);
+        } catch (RuntimeException | Error failure) {
+            finishCleanup(failure);
+        }
+    }
+
+    private void cleanup() {
+        long started = System.nanoTime();
+        long budget = properties().shutdownTimeout().toNanos();
+        Throwable failure = null;
+        SshTerminalBinaryCodec.Frame queued;
+        synchronized (this) {
+            queued = pendingInput;
+            pendingInput = null;
+            pendingSize = null;
+            notifyAll();
+        }
+        if (queued != null) queued.close();
+        for (Task task : tasks()) task.stop();
+        try {
+            if (opened != null) owner.getTerminals().close(reservation.callerSessionId(), terminal(),
+                Duration.ofNanos(Math.max(1, budget - (System.nanoTime() - started))));
+        } catch (Exception | Error raw) {
+            failure = raw;
+        }
+        try {
+            if (rawSocket != null && !networkClosed) rawSocket.close(closeStatus);
+        } catch (IOException | RuntimeException | Error raw) {
+            failure = SshTerminalStreamService.mergeFailure(failure, raw);
+        }
+        for (Task task : tasks()) {
+            try {
+                if (task.runner == Thread.currentThread())
+                    throw new IllegalStateException("Terminal task cannot await itself");
+                if (!task.exited.await(Math.max(0, budget - (System.nanoTime() - started)), TimeUnit.NANOSECONDS)) {
+                    throw new TimeoutException("Terminal task has not exited");
+                }
+            } catch (Exception | Error raw) {
+                failure = SshTerminalStreamService.mergeFailure(failure, raw);
+            }
+        }
+        try {
+            synchronized (this) {
+                while (rawSocket != null && !networkClosed) {
+                    long remaining = budget - (System.nanoTime() - started);
+                    if (remaining <= 0) throw new TimeoutException("Terminal network close is not confirmed");
+                    TimeUnit.NANOSECONDS.timedWait(this, remaining);
+                }
+            }
+        } catch (Exception | Error raw) {
+            failure = SshTerminalStreamService.mergeFailure(failure, raw);
+        }
+        if (containsInterrupt(failure)) Thread.currentThread().interrupt();
+        finishCleanup(failure);
+    }
+
+    private void finishCleanup(@Nullable Throwable failure) {
+        UUID error = failure == null ? null : owner.getDiagnostics().recordAndGenerateErrorId(failure,
+            reservation, CloseReason.EXPLICIT);
+        CompletableFuture<CloseResult> result;
+        synchronized (this) {
+            cleanupFailure = failure;
+            closed = failure == null;
+            result = Objects.requireNonNull(closeResult);
+        }
+        if (failure == null) owner.getRegistry().remove(this);
+        result.complete(new CloseResult(error));
+    }
+
+    private static boolean containsInterrupt(@Nullable Throwable failure) {
+        return failure instanceof InterruptedException || failure != null
+            && Arrays.stream(failure.getSuppressed()).anyMatch(InterruptedException.class::isInstance);
+    }
+
+    private synchronized List<Task> tasks() {
+        return inputTask == null ? List.of() : List.of(inputTask, Objects.requireNonNull(outputTask));
+    }
+
+    private SshTerminalStreamProperties properties() {
+        return owner.getProperties();
+    }
+
+    private SshTerminalId terminal() {
+        return Objects.requireNonNull(opened).terminalId();
+    }
+
+    private void requireRunning() {
+        if (closing || closed || networkClosed) throw new CancellationException("Terminal transfer is stopping");
     }
 
     /**
-     * 持有本流的真实 WebSocket 及由关闭回调提交的结束事实。
-     *
-     * <p>私有 Future 只允许内部等待和完成，不暴露取消入口。
-     * close 请求返回、isOpen 为 false 均不能替代关闭回调。</p>
+     * 一个实际循环的私有执行引用，只在主体 finally 后确认退出。
      *
      * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
      * @version 0.1.0
      */
-    static final class Connection {
-        /**
-         * 原始连接对象，使用对象身份核验回调归属。
-         */
-        private final WebSocketSession session;
-        /**
-         * 只由可信关闭回调完成，重试清理复用同一事实。
-         */
-        private final CompletableFuture<Void> closed = new CompletableFuture<>();
+    private final class Task extends FutureTask<Void> {
+        private final CountDownLatch exited = new CountDownLatch(1);
+        private boolean submitted;
+        private boolean entered;
+        private volatile @Nullable Thread runner;
 
-        private Connection(WebSocketSession session) {
-            this.session = Objects.requireNonNull(session, "WebSocket session must not be null");
+        private Task(Callable<Void> body) {
+            super(() -> {
+                try {
+                    return body.call();
+                } catch (Exception | Error failure) {
+                    boolean expected;
+                    synchronized (SshTerminalStream.this) {
+                        expected = closing && (failure instanceof InterruptedException || failure instanceof CancellationException);
+                    }
+                    if (!expected) failed(failure);
+                    if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+                    throw failure;
+                }
+            });
         }
 
-        boolean owns(WebSocketSession candidate) {
-            return session == candidate;
-        }
-
-        boolean markClosed() {
-            return closed.complete(null);
-        }
-
-        /**
-         * 在锁外请求关闭，并用剩余预算等待关闭回调。
-         *
-         * <p>底层 close 调用不承诺可中断或满足硬截止时间；返回后扣除其耗时。
-         * 回调未到则报告超时，不取消关闭事实，也不释放资源额度。</p>
-         *
-         * @param remainingNanos 当前共享剩余预算，非正数时仍请求关闭，但不增加回调等待预算
-         * @throws IOException          底层关闭请求失败
-         * @throws InterruptedException 等待中断，由流服务恢复标记
-         * @throws TimeoutException     尚未确认关闭
-         */
-        void close(long remainingNanos) throws IOException, InterruptedException, TimeoutException {
-            long started = System.nanoTime();
-            if (!closed.isDone()) {
-                session.close(CloseStatus.NORMAL);
+        private void stop() {
+            synchronized (SshTerminalStream.this) {
+                if (!submitted) exited.countDown();
             }
+            cancel(true);
+        }
 
-            long remaining = Math.max(0, remainingNanos - (System.nanoTime() - started));
+        @Override
+        public void run() {
+            synchronized (SshTerminalStream.this) {
+                if (entered || exited.getCount() == 0) return;
+                entered = true;
+                runner = Thread.currentThread();
+                if (closing) cancel(false);
+            }
+            tasksStarted.countDown();
             try {
-                closed.get(remaining, TimeUnit.NANOSECONDS);
-            } catch (ExecutionException e) {
-                throw new IllegalStateException("WebSocket close acknowledgement failed", e);
+                super.run();
+            } finally {
+                runner = null;
+                exited.countDown();
             }
         }
     }
 
     /**
-     * 终端流支持的关闭来源。
-     */
-    enum CloseReason {
-
-        /**
-         * 用户显式关闭终端。
-         */
-        EXPLICIT,
-
-        /**
-         * 等待绑定超时。
-         */
-        ATTACH_TIMEOUT,
-
-        /**
-         * 应用停止。
-         */
-        SHUTDOWN,
-
-        /**
-         * 已取得终端打开结果，但无法完成发布。
-         */
-        OPEN_COMPENSATION
-    }
-
-    /**
-     * 一次候选数据连接的服务端绑定信息。
+     * 原始握手候选，连接代次由服务端生成，不能使用等值复制品认领。
      *
-     * <p>使用原始对象身份隔离回调代次；connectionId 用于标识连接，
-     * 不能单独用作认证或重新取得绑定资格。</p>
-     *
-     * @param reservation  原始打开预留及可信调用者
-     * @param terminalId   实际登记的终端
-     * @param connectionId 服务端生成的候选连接标识
+     * @param reservation  所属原始操作
+     * @param terminalId   已打开终端
+     * @param connectionId 当前候选代次
      * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
      * @version 0.1.0
      */
     record Attachment(Reservation reservation, SshTerminalId terminalId, UUID connectionId) {
         Attachment {
-            Objects.requireNonNull(reservation, "Stream reservation must not be null");
-            Objects.requireNonNull(terminalId, "Terminal id must not be null");
-            Objects.requireNonNull(connectionId, "Connection id must not be null");
+            Objects.requireNonNull(reservation);
+            Objects.requireNonNull(terminalId);
+            Objects.requireNonNull(connectionId);
         }
 
         @Override
         public String toString() {
-            return "TerminalStreamAttachment[redacted]";
+            return "TerminalAttachment[redacted]";
         }
     }
 
     /**
-     * 一次有效关闭请求的互斥结果。
+     * 受控诊断原因，沿用既有日志契约。
      *
-     * <p>调用方只能获得清理执行权或等待入口之一。</p>
+     * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
+     * @version 0.1.0
      */
-    sealed interface CloseDecision permits CloseAttempt, CloseWaiter {
-
-    }
-
-    /**
-     * 只允许观察本轮清理结果的等待入口。
-     */
-    @FunctionalInterface
-    non-sealed interface CloseWaiter extends CloseDecision {
-
-        /**
-         * 在注册表锁外按当前调用方的剩余预算等待。
-         *
-         * <p>等待超时或者等待线程被中断时，
-         * 不取消实际清理，也不改变共享结果。</p>
-         *
-         * @param remainingNanos 剩余纳秒预算，非正数时仅检查已有结果
-         * @throws InterruptedException 当前等待线程被中断
-         * @throws TimeoutException     预算耗尽且尚无结果
-         * @throws ExecutionException   本轮清理失败
-         */
-        void await(long remainingNanos) throws InterruptedException, TimeoutException, ExecutionException;
-    }
-
-    /**
-     * 一轮数据流关闭的执行权及共享结果。
-     *
-     * <p>只有首次有效关闭请求方获得本对象。
-     * 后续请求方只能取得等待入口。</p>
-     */
-    static final class CloseAttempt implements CloseDecision {
-
-        /**
-         * 首个有效关闭请求的触发原因。
-         */
-        private final CloseReason reason;
-
-        /**
-         * 本轮必须确认关闭的原连接，未绑定时为空。
-         */
-        private final @Nullable Connection connection;
-
-        /**
-         * 本轮关闭的共享结果。
-         * 不向等待方暴露可修改的 Future。
-         */
-        private final CompletableFuture<Void> completion = new CompletableFuture<>();
-
-        /**
-         * 创建一轮关闭尝试。
-         *
-         * @param reason 首次关闭原因
-         * @param connection 本轮持有的数据连接，尚未绑定时为空
-         */
-        private CloseAttempt(CloseReason reason, @Nullable Connection connection) {
-            this.reason = reason;
-            this.connection = connection;
-        }
-
-        /**
-         * 获取本轮首次关闭原因。
-         *
-         * @return 首次触发原因
-         */
-        CloseReason reason() {
-            return reason;
-        }
-
-        /**
-         * 返回本轮需要回收的数据连接。
-         *
-         * @return 本轮持有的数据连接，尚未绑定时为空
-         */
-        Optional<Connection> connection() {
-            return Optional.ofNullable(connection);
-        }
-
-        /**
-         * 创建共享清理结果的只读等待入口。
-         *
-         * @return 允许限时等待的函数式接口
-         */
-        private CloseWaiter waiter() {
-            return remainingNanos -> {
-                try {
-                    completion.get(remainingNanos, TimeUnit.NANOSECONDS);
-                } catch (CancellationException failure) {
-                    throw new ExecutionException(failure);
-                }
-            };
-        }
-
-        /**
-         * 判断本轮清理失败结果是否已经发布。
-         *
-         * <p>仅用于判断失败结果的通知状态，
-         * 不替代真实资源清理及任务退出确认。</p>
-         *
-         * @return 本轮共享结果已经异常完成时返回 true
-         */
-        private boolean failurePublished() {
-            return completion.isCompletedExceptionally();
-        }
-
-        /**
-         * 在注册表确认收尾成功后，于锁外通知等待方。
-         *
-         * @return 首次提交结果时返回 true
-         */
-        boolean succeed() {
-            return completion.complete(null);
-        }
-
-        /**
-         * 在注册表保留失败登记后，于锁外通知等待方。
-         *
-         * @param failure 原始清理故障
-         * @return 首次提交结果时返回 true
-         * @throws NullPointerException 当故障为空时抛出
-         */
-        boolean fail(Throwable failure) {
-            return completion.completeExceptionally(Objects.requireNonNull(failure, "Close failure must not be null"));
-        }
-    }
-
-    /**
-     * 返回不包含调用者及终端标识的状态描述。
-     *
-     * @return 脱敏后的流状态
-     */
-    @Override
-    public String toString() {
-        return "SshTerminalStream[state=" + state + "]";
-    }
+    enum CloseReason {EXPLICIT, ATTACH_TIMEOUT, CONNECTION_CLOSED, TRANSFER_TERMINATED, SHUTDOWN, OPEN_COMPENSATION}
 }

@@ -1,6 +1,9 @@
 # ADR-0017：收拢终端清理与生命周期管理
 
-- 状态：Accepted
+> 组件组织已由 [ADR-0018](0018-websocket-terminal-simplification.md) 进一步收拢：
+> WebSocket 继续首版交付，清理登记归回所属流。复用框架、单一所有者与实际退出原则保留。
+
+- 状态：Superseded
 - 日期：2026-12-14
 - 决策者：LinkSSH Maintainers
 

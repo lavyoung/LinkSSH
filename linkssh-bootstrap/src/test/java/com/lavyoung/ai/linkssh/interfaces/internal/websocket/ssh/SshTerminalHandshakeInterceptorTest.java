@@ -2,10 +2,8 @@ package com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh;
 
 import com.jayway.jsonpath.JsonPath;
 import com.lavyoung.ai.linkssh.execution.SshSessionId;
-import com.lavyoung.ai.linkssh.execution.SshTerminalId;
 import com.lavyoung.ai.linkssh.execution.SshTerminalManagement;
 import com.lavyoung.ai.linkssh.execution.SshTerminalManagement.Opened;
-import com.lavyoung.ai.linkssh.execution.SshTerminalSize;
 import com.lavyoung.ai.linkssh.interfaces.CallerSessionValidity;
 import com.lavyoung.ai.linkssh.interfaces.HttpProblems;
 import com.lavyoung.ai.linkssh.interfaces.internal.rest.support.CallerSession;
@@ -22,13 +20,11 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.springframework.boot.convert.ApplicationConversionService;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.http.server.ServletServerHttpRequest;
 import org.springframework.http.server.ServletServerHttpResponse;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
-import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.web.socket.WebSocketHandler;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
@@ -40,7 +36,6 @@ import java.io.ByteArrayInputStream;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.*;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -59,31 +54,38 @@ import static org.mockito.Mockito.*;
  * @version 0.1.0
  */
 class SshTerminalHandshakeInterceptorTest {
-    private final WebSocketSession socket = mock(WebSocketSession.class);
-
     private static final WebSocketHandler HANDLER = new TextWebSocketHandler();
     private static final String KEY = SshTerminalHandshakeInterceptor.ATTACHMENT_ATTRIBUTE;
-    private final UUID caller = UUID.randomUUID();
-    private final SshTerminalStreamRegistry registry = new SshTerminalStreamRegistry(1);
-    private final SshTerminalManagement terminals = mock(SshTerminalManagement.class);
-    private final SshTerminalStreamService streams = new SshTerminalStreamService(registry, terminals);
-    private final CallerSessionValidity sessions = mock(CallerSessionValidity.class);
+    private SshTerminalStreamTestSupport fixture;
+    private WebSocketSession socket;
+    private UUID caller;
+    private SshTerminalStreamRegistry registry;
+    private SshTerminalManagement terminals;
+    private SshTerminalStreamService streams;
+    private CallerSessionValidity sessions;
     private final HttpProblems problems = HttpProblemTestSupport.httpProblems();
-    private final SshTerminalCleanupDiagnostics diagnostics = mock(SshTerminalCleanupDiagnostics.class);
-    private final SshTerminalHandshakeInterceptor interceptor = new SshTerminalHandshakeInterceptor(
-        streams, sessions, problems, diagnostics);
+    private SshTerminalCleanupDiagnostics diagnostics;
+    private SshTerminalHandshakeInterceptor interceptor;
     private Opened opened;
 
     @BeforeEach
-    void publishAnOwnedTerminalWithoutOpeningANetworkConnection() {
-        when(socket.isOpen()).thenReturn(true);
-        Reservation reservation = assertInstanceOf(Reservation.class, registry.reserve(caller, SshSessionId.newId()));
-        opened = new Opened(SshTerminalId.newId(), reservation.sessionId(), new SshTerminalSize(80, 24));
-        registry.publishOpened(reservation, opened, TimeUnit.SECONDS.toNanos(30));
-        when(sessions.isActive(caller)).thenAnswer(call -> {
-            assertFalse(Thread.holdsLock(registry));
-            return true;
-        });
+    void publishAnOwnedTerminalWithoutOpeningANetworkConnection() throws Exception {
+        fixture = new SshTerminalStreamTestSupport();
+        socket = fixture.socket;
+        caller = fixture.caller;
+        registry = fixture.registry;
+        terminals = fixture.terminals;
+        streams = fixture.service;
+        sessions = fixture.sessions;
+        diagnostics = fixture.diagnostics;
+        interceptor = new SshTerminalHandshakeInterceptor(streams, problems, diagnostics);
+        opened = fixture.open();
+        clearInvocations(terminals, sessions, diagnostics);
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    void releaseOwnedTestResources() {
+        fixture.close();
     }
 
     @Test
@@ -99,10 +101,10 @@ class SshTerminalHandshakeInterceptorTest {
         response.setStatus(101);
         after(request, response, null);
         assertNull(request.getAttribute(KEY));
-        assertTrue(streams.completeAttach(candidate, socket, sessions));
+        assertTrue(streams.attach(candidate, socket));
         assertEquals(1, registry.size());
         assertFalse(streams.abortAttach(candidate));
-        verifyNoInteractions(terminals, diagnostics);
+        verifyNoInteractions(diagnostics);
     }
 
     @Test
@@ -115,10 +117,10 @@ class SshTerminalHandshakeInterceptorTest {
         response.setStatus(400);
         after(request, response, null);
         assertNull(request.getAttribute(KEY));
-        assertFalse(streams.completeAttach(candidate, socket, sessions), "Failed upgrade must not leave a usable candidate");
-        assertTrue(streams.beginAttach(caller, opened.terminalId(), sessions).isPresent());
+        assertFalse(streams.attach(candidate, socket), "Failed upgrade must not leave a usable candidate");
+        assertTrue(streams.beginAttach(caller, opened.terminalId()).isPresent());
         assertEquals(1, registry.size(), "Releasing a candidate must retain the real terminal's slot");
-        verifyNoInteractions(terminals, diagnostics);
+        verifyNoInteractions(diagnostics);
     }
 
     @ParameterizedTest
@@ -131,10 +133,10 @@ class SshTerminalHandshakeInterceptorTest {
         Attachment candidate = assertInstanceOf(Attachment.class, attributes.get(KEY));
         response.setStatus(status);
         after(request, response, new IllegalStateException("Synthetic upgrade failure"));
-        assertFalse(streams.completeAttach(candidate, socket, sessions));
-        assertTrue(registry.beginAttach(caller, opened.terminalId()).isPresent());
+        assertFalse(streams.attach(candidate, socket));
+        assertTrue(registry.find(caller, opened.terminalId()).flatMap(SshTerminalStream::beginAttach).isPresent());
         assertEquals(1, registry.size());
-        verifyNoInteractions(terminals, diagnostics);
+        verifyNoInteractions(diagnostics);
     }
 
     @ParameterizedTest
@@ -147,8 +149,8 @@ class SshTerminalHandshakeInterceptorTest {
         MockHttpServletResponse response = new MockHttpServletResponse();
         assertFalse(before(request, response, new HashMap<>()));
         assertProblem(response, 400, "REQUEST.INVALID");
-        assertTrue(registry.beginAttach(caller, opened.terminalId()).isPresent());
-        verifyNoInteractions(terminals, sessions, diagnostics);
+        assertTrue(registry.find(caller, opened.terminalId()).flatMap(SshTerminalStream::beginAttach).isPresent());
+        verifyNoInteractions(sessions, diagnostics);
     }
 
     @ParameterizedTest
@@ -167,8 +169,8 @@ class SshTerminalHandshakeInterceptorTest {
         assertFalse(before(request, response, new HashMap<>()));
         assertProblem(response, 400, "REQUEST.INVALID");
         assertFalse(response.getContentAsString().contains("SYNTHETIC_"));
-        assertTrue(registry.beginAttach(caller, opened.terminalId()).isPresent());
-        verifyNoInteractions(terminals, sessions, diagnostics);
+        assertTrue(registry.find(caller, opened.terminalId()).flatMap(SshTerminalStream::beginAttach).isPresent());
+        verifyNoInteractions(sessions, diagnostics);
     }
 
     @ParameterizedTest
@@ -180,8 +182,8 @@ class SshTerminalHandshakeInterceptorTest {
         assertFalse(before(request, response, new HashMap<>()));
         assertProblem(response, 401, "LOCAL_API.UNAUTHORIZED");
         assertEquals("Bearer", response.getHeader("WWW-Authenticate"));
-        assertTrue(registry.beginAttach(caller, opened.terminalId()).isPresent());
-        verifyNoInteractions(terminals, sessions, diagnostics);
+        assertTrue(registry.find(caller, opened.terminalId()).flatMap(SshTerminalStream::beginAttach).isPresent());
+        verifyNoInteractions(sessions, diagnostics);
     }
 
     @Test
@@ -191,8 +193,8 @@ class SshTerminalHandshakeInterceptorTest {
         assertFalse(before(request(), response, new HashMap<>()));
         assertProblem(response, 401, "LOCAL_API.UNAUTHORIZED");
         assertEquals("Bearer", response.getHeader("WWW-Authenticate"));
-        assertTrue(registry.beginAttach(caller, opened.terminalId()).isPresent());
-        verifyNoInteractions(terminals, diagnostics);
+        assertTrue(registry.find(caller, opened.terminalId()).flatMap(SshTerminalStream::beginAttach).isPresent());
+        verifyNoInteractions(diagnostics);
     }
 
     @ParameterizedTest
@@ -217,7 +219,7 @@ class SshTerminalHandshakeInterceptorTest {
         assertProblem(busy, 404, "EXECUTION.TERMINAL_NOT_AVAILABLE");
         assertEquals(title, JsonPath.read(busy.getContentAsString(), "$.title"));
         assertEquals(1, registry.size());
-        verifyNoInteractions(terminals, diagnostics);
+        verifyNoInteractions(diagnostics);
     }
 
     @Test
@@ -228,9 +230,9 @@ class SshTerminalHandshakeInterceptorTest {
         IllegalStateException observed = assertThrows(IllegalStateException.class,
             () -> before(request, new MockHttpServletResponse(), new HashMap<>()));
         assertSame(raw, observed);
-        assertTrue(registry.beginAttach(caller, opened.terminalId()).isPresent());
+        assertTrue(registry.find(caller, opened.terminalId()).flatMap(SshTerminalStream::beginAttach).isPresent());
         assertEquals(1, registry.size());
-        verifyNoInteractions(terminals, diagnostics);
+        verifyNoInteractions(diagnostics);
     }
 
     @ParameterizedTest
@@ -240,7 +242,7 @@ class SshTerminalHandshakeInterceptorTest {
         Throwable cleanup = fatal ? new AssertionError("Synthetic fatal cleanup")
             : new IllegalStateException("Synthetic rollback failure");
         doThrow(cleanup).when(failing).abortAttach(any(Attachment.class));
-        SshTerminalHandshakeInterceptor boundary = new SshTerminalHandshakeInterceptor(failing, sessions, problems, diagnostics);
+        SshTerminalHandshakeInterceptor boundary = new SshTerminalHandshakeInterceptor(failing, problems, diagnostics);
         Throwable observed = assertThrows(Throwable.class, () -> boundary.beforeHandshake(
             new ServletServerHttpRequest(request()), new ServletServerHttpResponse(new MockHttpServletResponse()),
             HANDLER, Map.of()));
@@ -251,9 +253,9 @@ class SshTerminalHandshakeInterceptorTest {
             assertInstanceOf(UnsupportedOperationException.class, observed);
             assertSame(cleanup, observed.getSuppressed()[0]);
         }
-        assertTrue(registry.beginAttach(caller, opened.terminalId()).isEmpty());
+        assertTrue(registry.find(caller, opened.terminalId()).flatMap(SshTerminalStream::beginAttach).isEmpty());
         assertEquals(1, registry.size());
-        verifyNoInteractions(terminals, diagnostics);
+        verifyNoInteractions(diagnostics);
     }
 
     @Test
@@ -269,14 +271,14 @@ class SshTerminalHandshakeInterceptorTest {
         failed.setStatus(400);
         after(oldRequest, failed, null);
         Attachment current = assertInstanceOf(Attachment.class, currentAttributes.get(KEY));
-        assertTrue(streams.completeAttach(current, socket, sessions));
+        assertTrue(streams.attach(current, socket));
         assertEquals(1, registry.size());
     }
 
     @Test
     void callbackRollbackFailureIsDiagnosedOnceAndKeepsTheTerminalSlot() throws Exception {
         SshTerminalStreamService failing = spy(streams);
-        SshTerminalHandshakeInterceptor boundary = new SshTerminalHandshakeInterceptor(failing, sessions, problems, diagnostics);
+        SshTerminalHandshakeInterceptor boundary = new SshTerminalHandshakeInterceptor(failing, problems, diagnostics);
         MockHttpServletRequest request = request();
         MockHttpServletResponse response = new MockHttpServletResponse();
         Map<String, Object> attributes = new HashMap<>();
@@ -304,31 +306,22 @@ class SshTerminalHandshakeInterceptorTest {
         spring.handleRequest(request, response);
         assertEquals(400, response.getStatus(), "The standard handshake must reject an absent Upgrade header");
         assertNull(request.getAttribute(KEY));
-        assertTrue(registry.beginAttach(caller, opened.terminalId()).isPresent());
+        assertTrue(registry.find(caller, opened.terminalId()).flatMap(SshTerminalStream::beginAttach).isPresent());
         assertEquals(1, registry.size());
-        verifyNoInteractions(terminals, diagnostics);
+        verifyNoInteractions(diagnostics);
     }
 
     @Test
     void componentUsesTheExistingAssemblyAndDoesNotRegisterRoutesOrStartScanning() {
-        new ApplicationContextRunner()
-            .withInitializer(context -> context.getBeanFactory()
-                .setConversionService(ApplicationConversionService.getSharedInstance()))
-            .withPropertyValues("spring.profiles.active=desktop-local", "linkssh.ssh.terminal.max-terminals=1",
-                "linkssh.ssh.terminal.timeouts.close=1s")
-            .withUserConfiguration(SshTerminalStreamConfiguration.class, SshTerminalTaskConfiguration.class,
-                SshTerminalHandshakeInterceptor.class)
-            .withBean(SshTerminalManagement.class, () -> terminals)
-            .withBean(CallerSessionValidity.class, () -> sessions)
+        SshTerminalStreamConfigurationTest.runner(terminals)
+            .withUserConfiguration(SshTerminalHandshakeInterceptor.class)
             .withBean(HttpProblems.class, () -> problems)
-            .withBean(SshTerminalCleanupDiagnostics.class, () -> diagnostics)
             .run(context -> {
                 assertThat(context).hasNotFailed().hasSingleBean(SshTerminalHandshakeInterceptor.class);
-                assertFalse(context.getBean(SshTerminalStreamLifecycle.class).isRunning());
-                assertTrue(context.getBean(ThreadPoolTaskScheduler.class).getScheduledThreadPoolExecutor().getQueue().isEmpty());
+                assertTrue(context.getBean(SshTerminalStreamLifecycle.class).isRunning());
                 assertTrue(context.getBeansOfType(WebSocketHttpRequestHandler.class).isEmpty());
             });
-        verifyNoInteractions(terminals, diagnostics);
+        verifyNoInteractions(diagnostics);
     }
 
     @Test
@@ -368,11 +361,15 @@ class SshTerminalHandshakeInterceptorTest {
                 UUID authenticated = CallerSession.fromLocalPrincipal(trusted.getUserPrincipal()).orElseThrow().sessionId();
                 assertNotEquals(forged, authenticated);
                 SshTerminalStreamRegistry filteredRegistry = new SshTerminalStreamRegistry(1);
-                Reservation entry = assertInstanceOf(Reservation.class, filteredRegistry.reserve(authenticated, SshSessionId.newId()));
-                filteredRegistry.publishOpened(entry, new Opened(opened.terminalId(), entry.sessionId(), opened.size()),
-                    TimeUnit.SECONDS.toNanos(30));
-                SshTerminalStreamService filteredStreams = new SshTerminalStreamService(filteredRegistry, terminals);
-                SshTerminalHandshakeInterceptor boundary = new SshTerminalHandshakeInterceptor(filteredStreams, session, problems, diagnostics);
+                SshTerminalStreamService filteredStreams = new SshTerminalStreamService(terminals, session,
+                    filteredRegistry, fixture.properties, fixture.io, fixture.cleanup,
+                    new SshTerminalClientControlCodec(tools.jackson.databind.json.JsonMapper.builder().build()),
+                    new SshTerminalServerControlCodec(tools.jackson.databind.json.JsonMapper.builder().build()), diagnostics);
+                Reservation entry = new Reservation(UUID.randomUUID(), authenticated, SshSessionId.newId());
+                SshTerminalStream flow = new SshTerminalStream(filteredStreams, entry);
+                assertTrue(filteredRegistry.add(flow));
+                flow.publish(new Opened(opened.terminalId(), entry.sessionId(), opened.size()), true);
+                SshTerminalHandshakeInterceptor boundary = new SshTerminalHandshakeInterceptor(filteredStreams, problems, diagnostics);
                 Map<String, Object> attributes = new HashMap<>();
                 assertTrue(boundary.beforeHandshake(new ServletServerHttpRequest(trusted),
                     new ServletServerHttpResponse(response), HANDLER, attributes));
@@ -381,12 +378,13 @@ class SshTerminalHandshakeInterceptorTest {
                 response.setStatus(400);
                 boundary.afterHandshake(new ServletServerHttpRequest(trusted),
                     new ServletServerHttpResponse(response), HANDLER, null);
-                assertTrue(filteredRegistry.beginAttach(authenticated, opened.terminalId()).isPresent());
+                assertTrue(filteredStreams.beginAttach(authenticated, opened.terminalId()).isPresent());
+                filteredRegistry.remove(flow);
                 assertEquals("no-store", response.getHeader("Cache-Control"));
             } else {
                 assertNull(identified.get(), "The handshake must not run after filter rejection");
             }
-            verifyNoInteractions(terminals, diagnostics);
+            verifyNoInteractions(diagnostics);
         } finally {
             Arrays.fill(startup, (byte) 0);
         }
@@ -403,8 +401,10 @@ class SshTerminalHandshakeInterceptorTest {
 
     private boolean before(MockHttpServletRequest request, MockHttpServletResponse response,
                            Map<String, Object> attributes) throws Exception {
-        return interceptor.beforeHandshake(new ServletServerHttpRequest(request),
+        boolean accepted = interceptor.beforeHandshake(new ServletServerHttpRequest(request),
             new ServletServerHttpResponse(response), HANDLER, attributes);
+        if (accepted) fixture.attachment = (Attachment) attributes.get(KEY);
+        return accepted;
     }
 
     private void after(MockHttpServletRequest request, MockHttpServletResponse response, Exception failure) {

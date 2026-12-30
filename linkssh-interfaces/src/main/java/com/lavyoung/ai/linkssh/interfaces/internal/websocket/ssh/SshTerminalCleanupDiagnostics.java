@@ -33,11 +33,19 @@ final class SshTerminalCleanupDiagnostics {
     }
 
     /**
-     * 提交故障在触发边界诊断，协调器保留已开始的任务。
+     * 提交故障在触发边界诊断，原流保留待提交的清理请求。
      */
     UUID recordCheckFailure(Throwable raw, Reservation reservation, CloseReason reason) {
         return record(raw, "ssh.terminal.check", Objects.requireNonNull(reservation),
             Objects.requireNonNull(reason), true);
+    }
+
+    /**
+     * 在异步传输边界记录原始故障，Future 的取消不能使原始故障丢失。
+     */
+    UUID recordTransferFailure(Throwable raw, Reservation reservation) {
+        return record(raw, "ssh.terminal.transfer", Objects.requireNonNull(reservation),
+            CloseReason.TRANSFER_TERMINATED, false);
     }
 
     /**
@@ -71,9 +79,14 @@ final class SshTerminalCleanupDiagnostics {
                 log.atError().log("Terminal lifecycle failed; operation={}; errorId={}; sanitizedTrace={}",
                     operation, errorId, trace);
             } else {
-                String template = lifecycle
-                    ? "Terminal stream check failed; operation={}; operationId={}; reason={}; errorId={}; sanitizedTrace={}"
-                    : "Terminal cleanup failed; operation={}; operationId={}; reason={}; errorId={}; sanitizedTrace={}";
+                String template;
+                if (lifecycle) {
+                    template = "Terminal stream check failed; operation={}; operationId={}; reason={}; errorId={}; sanitizedTrace={}";
+                } else if ("ssh.terminal.transfer".equals(operation)) {
+                    template = "Terminal transfer failed; operation={}; operationId={}; reason={}; errorId={}; sanitizedTrace={}";
+                } else {
+                    template = "Terminal cleanup failed; operation={}; operationId={}; reason={}; errorId={}; sanitizedTrace={}";
+                }
                 (warning ? log.atWarn() : log.atError()).log(template,
                     operation, reservation.operationId(), reason.name(), errorId, trace);
             }

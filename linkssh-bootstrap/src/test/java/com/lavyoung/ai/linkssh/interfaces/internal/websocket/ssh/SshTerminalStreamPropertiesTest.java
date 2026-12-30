@@ -7,8 +7,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.context.properties.bind.validation.BindValidationException;
-import org.springframework.boot.convert.ApplicationConversionService;
-import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 import java.time.Duration;
@@ -29,14 +27,7 @@ class SshTerminalStreamPropertiesTest {
 
     private static final String PREFIX = "linkssh.ssh.terminal.stream.";
     private final SshTerminalManagement terminals = mock(SshTerminalManagement.class);
-    private final ApplicationContextRunner runner = new ApplicationContextRunner()
-        .withInitializer(new ConfigDataApplicationContextInitializer())
-        .withInitializer(context -> context.getBeanFactory()
-            .setConversionService(ApplicationConversionService.getSharedInstance()))
-        .withUserConfiguration(SshTerminalStreamConfiguration.class,
-            SshTerminalTaskConfiguration.class, SshTerminalCleanupDiagnostics.class)
-        .withBean(SshTerminalManagement.class, () -> terminals)
-        .withPropertyValues("spring.profiles.active=desktop-local");
+    private final ApplicationContextRunner runner = SshTerminalStreamConfigurationTest.runner(terminals);
 
     @Test
     void defaultsAreBoundAndRegisteredThroughTheActualStreamConfiguration() {
@@ -164,11 +155,11 @@ class SshTerminalStreamPropertiesTest {
 
     @Test
     void nullValuesAreReportedOnlyByTheirFieldConstraints() {
-        SshTerminalStreamProperties properties = new SshTerminalStreamProperties(null, null, null);
+        SshTerminalStreamProperties properties = new SshTerminalStreamProperties(null, null, null, null, null, null, null, null, null);
         assertTrue(properties.isCheckIntervalWithinAttachTimeout());
         try (ValidatorFactory factory = Validation.buildDefaultValidatorFactory()) {
             assertThat(factory.getValidator().validate(properties))
-                .hasSize(3)
+                .hasSize(9)
                 .allMatch(violation -> violation.getConstraintDescriptor().getAnnotation()
                     instanceof jakarta.validation.constraints.NotNull);
         }

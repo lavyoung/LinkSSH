@@ -1,7 +1,6 @@
 package com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh;
 
 import com.lavyoung.ai.linkssh.execution.SshTerminalId;
-import com.lavyoung.ai.linkssh.interfaces.CallerSessionValidity;
 import com.lavyoung.ai.linkssh.interfaces.HttpProblemDefinition;
 import com.lavyoung.ai.linkssh.interfaces.HttpProblems;
 import com.lavyoung.ai.linkssh.interfaces.LocalApiHttpProblems;
@@ -69,11 +68,6 @@ public class SshTerminalHandshakeInterceptor implements HandshakeInterceptor {
     @NonNull
     private final SshTerminalStreamService streams;
     /**
-     * 服务端提供的可信会话有效性检查。
-     */
-    @NonNull
-    private final CallerSessionValidity sessions;
-    /**
      * 升级前继续使用统一 HTTP 问题响应。
      */
     @NonNull
@@ -125,7 +119,7 @@ public class SshTerminalHandshakeInterceptor implements HandshakeInterceptor {
 
         Optional<SshTerminalStream.Attachment> admitted;
         try {
-            admitted = streams.beginAttach(caller.orElseThrow().sessionId(), terminalId.orElseThrow(), sessions);
+            admitted = streams.beginAttach(caller.orElseThrow().sessionId(), terminalId.orElseThrow());
         } catch (SecurityException e) {
             return reject(LocalApiHttpProblems.UNAUTHORIZED, serverHttpRequest, serverHttpResponse);
         }

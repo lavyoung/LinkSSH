@@ -1,5 +1,9 @@
 # ADR-0016：终端流所有权、消费确认与有界关闭
 
+> 本文的 WebSocket 传输、协议、身份与背压原则继续执行。组件组织按
+> [ADR-0018](0018-websocket-terminal-simplification.md) 收拢，删除重复状态和交接，
+> 不把本文列举的组件或阶段机械实现为独立框架；代码完成状态见项目规划。
+
 - 状态：Accepted
 - 日期：2026-12-14
 - 决策者：LinkSSH Maintainers

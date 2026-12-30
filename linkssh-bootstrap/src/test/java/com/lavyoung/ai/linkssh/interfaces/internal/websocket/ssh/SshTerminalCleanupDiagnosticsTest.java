@@ -73,7 +73,7 @@ class SshTerminalCleanupDiagnosticsTest {
         new ApplicationContextRunner().withUserConfiguration(DiagnosticScanConfiguration.class)
             .run(context -> {
                 assertThat(context).hasNotFailed().hasSingleBean(SshTerminalCleanupDiagnostics.class)
-                    .doesNotHaveBean(SshTerminalCleanupCoordinator.class)
+                    .doesNotHaveBean(SshTerminalStreamRegistry.class)
                     .doesNotHaveBean(SshTerminalStreamService.class);
                 assertSame(context.getBean(SshTerminalCleanupDiagnostics.class),
                     context.getBean(SshTerminalCleanupDiagnostics.class));
@@ -105,6 +105,26 @@ class SshTerminalCleanupDiagnosticsTest {
         assertSame(cause, raw.getCause());
         assertSame(suppressed, raw.getSuppressed()[0]);
         assertEquals(previouslyInterrupted, Thread.currentThread().isInterrupted());
+    }
+
+    @ParameterizedTest
+    @MethodSource("failures")
+    void transferFailureUsesTheSameSanitizationWithoutExposingRawThrowableMessages(Throwable raw, Level expectedLevel) {
+        IllegalArgumentException cause = new IllegalArgumentException("SYNTHETIC_CAUSE_MARKER");
+        raw.initCause(cause);
+        UUID id = diagnostics.recordTransferFailure(raw, entry);
+        assertEquals(1, appender.list.size());
+        ILoggingEvent event = appender.list.getFirst();
+        assertEquals(expectedLevel, event.getLevel());
+        assertNull(event.getThrowableProxy());
+        String message = event.getFormattedMessage();
+        assertTrue(message.startsWith("Terminal transfer failed; operation=ssh.terminal.transfer; operationId="
+            + entry.operationId() + "; reason=TRANSFER_TERMINATED; errorId=" + id));
+        assertTrue(message.contains(SanitizedTrace.format(raw)));
+        assertFalse(message.contains("SYNTHETIC_"));
+        assertFalse(message.contains(entry.callerSessionId().toString()));
+        assertFalse(message.contains(entry.sessionId().value().toString()));
+        assertSame(cause, raw.getCause());
     }
 
     @ParameterizedTest

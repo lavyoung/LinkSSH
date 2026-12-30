@@ -11,6 +11,7 @@ import com.lavyoung.ai.linkssh.execution.SshTerminalManagement;
 import com.lavyoung.ai.linkssh.execution.SshTerminalSize;
 import com.lavyoung.ai.linkssh.interfaces.HttpProblems;
 import com.lavyoung.ai.linkssh.interfaces.internal.rest.support.*;
+import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStreamService;
 import com.lavyoung.ai.linkssh.session.LinkSshLocalApiFilter;
 import com.lavyoung.ai.linkssh.session.LinkSshLocalApiSession;
 import com.lavyoung.ai.linkssh.session.LinkSshLocalApiSessionInput;
@@ -77,7 +78,7 @@ class SshTerminalHttpTest {
         .withUserConfiguration(SshTerminalController.class, SshWebConfiguration.class,
             ProblemHttpConfiguration.class, RequestProblemAdvice.class, SshTerminalProblemAdvice.class,
             LocalCallerSessionWebConfiguration.class, LocalApiAuthenticationAdvice.class)
-        .withBean(SshTerminalManagement.class, () -> mock(SshTerminalManagement.class));
+        .withBean(SshTerminalStreamService.class, () -> mock(SshTerminalStreamService.class));
 
     @Test
     void shouldOpenWithTrustedIdentityReturnFlatResultAndCloseWithoutReplaying() {
@@ -230,6 +231,32 @@ class SshTerminalHttpTest {
         });
     }
 
+    @Test
+    void shouldReuseRecordedCleanupErrorIdWithoutReportingSuccessOrRecordingAgain() {
+        withDiagnostics(appender -> withMvc(fixture -> {
+            UUID errorId = UUID.randomUUID();
+            when(fixture.terminals.close(any(), any(), any()))
+                .thenReturn(new SshTerminalStreamService.CloseResult(errorId));
+            fixture.mvc.perform(authenticated(operation("DELETE")))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value("EXECUTION.TERMINAL_FAILED"))
+                .andExpect(jsonPath("$.errorId").value(errorId.toString()))
+                .andExpect(header().string("Cache-Control", "no-store"));
+            assertTrue(appender.list.isEmpty(), "Already recorded cleanup must not be diagnosed a second time");
+        }));
+    }
+
+    @Test
+    void shouldNotReportSuccessWhenOnlyTheHttpCloseWaitExpires() {
+        withMvc(fixture -> {
+            when(fixture.terminals.close(any(), any(), any())).thenThrow(new java.util.concurrent.TimeoutException());
+            fixture.mvc.perform(authenticated(operation("DELETE")))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value("EXECUTION.TERMINAL_FAILED"))
+                .andExpect(jsonPath("$.stackTrace").doesNotExist());
+        });
+    }
+
     @ParameterizedTest
     @CsvSource({
         "POST,zh-CN,终端操作失败,未能完成终端操作，请使用错误标识联系维护人员。",
@@ -379,13 +406,15 @@ class SshTerminalHttpTest {
             MockMvc mvc = MockMvcBuilders.webAppContextSetup(context.getSourceApplicationContext()).build();
             mvc.perform(operation("POST")).andExpect(status().isNotFound());
             mvc.perform(operation("DELETE")).andExpect(status().isNotFound());
-            verifyNoInteractions(context.getBean(SshTerminalManagement.class));
+            verifyNoInteractions(context.getBean(SshTerminalStreamService.class));
         });
     }
 
     private void withMvc(ThrowingConsumer<Fixture> scenario) {
         runner.run(context -> {
             assertNull(context.getStartupFailure());
+            when(context.getBean(SshTerminalStreamService.class).close(any(), any(), any()))
+                .thenReturn(new SshTerminalStreamService.CloseResult(null));
             // 公开合成测试帧，与用户实际启动令牌和凭据无关。
             byte[] startup = HexFormat.of().parseHex("4c53415301" + "35".repeat(32));
             try (LinkSshLocalApiSession session = LinkSshLocalApiSessionInput.read(new ByteArrayInputStream(startup),
@@ -395,7 +424,7 @@ class SshTerminalHttpTest {
                         context.getBean(HttpProblems.class))).build();
                 scenario.acceptWithException(new Fixture(protectedMvc,
                     MockMvcBuilders.webAppContextSetup(context.getSourceApplicationContext()).build(),
-                    context.getBean(SshTerminalManagement.class)));
+                    context.getBean(SshTerminalStreamService.class)));
             } finally {
                 Arrays.fill(startup, (byte) 0);
             }
@@ -454,6 +483,6 @@ class SshTerminalHttpTest {
      * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
      * @version 0.1.0
      */
-    private record Fixture(MockMvc mvc, MockMvc unfiltered, SshTerminalManagement terminals) {
+    private record Fixture(MockMvc mvc, MockMvc unfiltered, SshTerminalStreamService terminals) {
     }
 }

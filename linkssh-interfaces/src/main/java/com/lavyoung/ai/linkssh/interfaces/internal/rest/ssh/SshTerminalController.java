@@ -8,22 +8,25 @@ import com.lavyoung.ai.linkssh.interfaces.HttpProblems;
 import com.lavyoung.ai.linkssh.interfaces.internal.rest.ssh.request.OpenTerminalRequest;
 import com.lavyoung.ai.linkssh.interfaces.internal.rest.ssh.response.OpenTerminalResponse;
 import com.lavyoung.ai.linkssh.interfaces.internal.rest.support.CallerSession;
+import com.lavyoung.ai.linkssh.interfaces.internal.websocket.ssh.SshTerminalStreamService;
 import jakarta.validation.Valid;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.MediaType;
+import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
 import java.net.URI;
 import java.util.UUID;
+import java.util.concurrent.TimeoutException;
 
 /**
  * 将交互终端的打开、关闭用例适配为 HTTP 接口。
  *
- * <p>只调用 Execution 的公开应用用例。
+ * <p>通过同一流服务调用 Execution 的公开用例并确认流收尾。
  * 身份来自认证入口，操作预算来自服务端配置。</p>
  *
  * @author <a href="mailto:lavyoung1325@outlook.com">lavyoung</a>
@@ -39,7 +42,7 @@ public class SshTerminalController {
      * 提供终端生命周期及归属校验的公开应用能力。
      */
     @NonNull
-    private final SshTerminalManagement terminals;
+    private final SshTerminalStreamService streams;
 
     /**
      * 统一构造当前请求语言的问题响应。
@@ -71,7 +74,7 @@ public class SshTerminalController {
 
         SshTerminalManagement.OpenResult result;
         try {
-            result = terminals.open(command);
+            result = streams.open(command);
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
             throw failure;
@@ -96,18 +99,26 @@ public class SshTerminalController {
      *
      * @param caller     认证入口提供的可信调用者
      * @param terminalId 待关闭终端的标识
-     * @return 完成关闭或幂等无操作后返回 204
+     * @return 完成关闭或幂等无操作后返回 204；清理失败或等待耗尽返回安全问题响应
      * @throws InterruptedException 等待被中断时恢复标记并传播
      * @throws RuntimeException     清理失败时保留原因传播，不伪报成功
      */
     @DeleteMapping("/{terminalId}")
-    public ResponseEntity<Void> close(CallerSession caller, @PathVariable("terminalId") UUID terminalId)
+    public ResponseEntity<?> close(CallerSession caller, @PathVariable("terminalId") UUID terminalId)
         throws InterruptedException {
         try {
-            terminals.close(caller.sessionId(), new SshTerminalId(terminalId), timeouts.terminalClose());
+            SshTerminalStreamService.CloseResult result =
+                streams.close(caller.sessionId(), new SshTerminalId(terminalId), timeouts.terminalClose());
+            if (result.errorId() != null) {
+                ProblemDetail problem = httpProblems.create(SshHttpProblems.TERMINAL_FAILED);
+                problem.setProperty("errorId", result.errorId().toString());
+                return httpProblems.responseBuilder(problem).build();
+            }
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
             throw failure;
+        } catch (TimeoutException waiting) {
+            return httpProblems.response(SshHttpProblems.TERMINAL_FAILED);
         }
         return ResponseEntity.noContent().build();
     }
